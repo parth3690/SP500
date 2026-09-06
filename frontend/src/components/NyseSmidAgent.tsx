@@ -1,9 +1,10 @@
 "use client";
 
-import { useState, useEffect } from "react";
+import { useState } from "react";
 import { fetchNyseSmidAgent } from "@/lib/api";
-import type { InstitutionalScannerResponse, InstitutionalCandidate } from "@/lib/types";
-import { formatNumber, formatPercent, formatPrice } from "@/lib/format";
+import type { InstitutionalScannerResponse } from "@/lib/types";
+import { formatPercent } from "@/lib/format";
+import InstitutionalCandidateCard from "@/components/InstitutionalCandidateCard";
 
 export default function NyseSmidAgent() {
   const [data, setData] = useState<InstitutionalScannerResponse | null>(null);
@@ -142,6 +143,15 @@ export default function NyseSmidAgent() {
         </div>
       )}
 
+      {data?.meta.status === "error" && (
+        <div className="rounded-lg border border-red-800 bg-red-950/50 p-4">
+          <p className="text-sm font-medium text-red-300">{data.meta.error ?? "The scan could not be completed."}</p>
+          {(data.meta.warnings ?? []).map((warning) => (
+            <p key={warning} className="mt-1 text-xs text-red-400">{warning}</p>
+          ))}
+        </div>
+      )}
+
       {data && (
         <>
           {/* Universe Info */}
@@ -150,7 +160,7 @@ export default function NyseSmidAgent() {
             <div className="grid grid-cols-2 gap-4 sm:grid-cols-4">
               <div>
                 <p className="text-xs text-slate-400">Universe</p>
-                <p className="text-sm font-medium text-slate-100">{data.meta.universe}</p>
+                <p className="text-sm font-medium text-slate-100">{String(data.meta.universe ?? "NYSE SMID")}</p>
               </div>
               <div>
                 <p className="text-xs text-slate-400">Exchange</p>
@@ -186,7 +196,7 @@ export default function NyseSmidAgent() {
               <div>
                 <p className="text-xs text-slate-400">SPY Drawdown</p>
                 <p className="text-sm font-medium text-slate-100">
-                  {data.marketRegime.spyDrawdownPct ? formatPercent(data.marketRegime.spyDrawdownPct) : "N/A"}
+                  {data.marketRegime.spyDrawdownPct != null ? formatPercent(data.marketRegime.spyDrawdownPct) : "N/A"}
                 </p>
               </div>
               <div>
@@ -201,7 +211,7 @@ export default function NyseSmidAgent() {
             <div className="rounded-lg border border-emerald-800 bg-emerald-950/30 p-4">
               <h3 className="mb-2 text-lg font-bold text-emerald-400">TAKE ({takeCandidates.length})</h3>
               <p className="text-sm text-slate-300">
-                High-confidence trades that pass all institutional gate conditions.
+                Candidates that pass all evidence gates; verify the live quote and liquidity before acting.
               </p>
             </div>
             <div className="rounded-lg border border-slate-700 bg-slate-800/30 p-4">
@@ -218,7 +228,7 @@ export default function NyseSmidAgent() {
               <h2 className="mb-4 text-xl font-bold text-emerald-400">TAKE - High-Confidence Trades</h2>
               <div className="space-y-4">
                 {takeCandidates.map((candidate) => (
-                  <CandidateCard key={candidate.ticker} candidate={candidate} />
+                  <InstitutionalCandidateCard key={candidate.ticker} candidate={candidate} />
                 ))}
               </div>
             </div>
@@ -230,7 +240,7 @@ export default function NyseSmidAgent() {
               <h2 className="mb-4 text-xl font-bold text-slate-400">PASS - Below Threshold</h2>
               <div className="space-y-4">
                 {passCandidates.map((candidate) => (
-                  <CandidateCard key={candidate.ticker} candidate={candidate} />
+                  <InstitutionalCandidateCard key={candidate.ticker} candidate={candidate} />
                 ))}
               </div>
             </div>
@@ -241,120 +251,6 @@ export default function NyseSmidAgent() {
       {!data && !loading && !error && (
         <div className="py-12 text-center">
           <p className="text-slate-400">Click "Run Agent" to scan NYSE SMID stocks</p>
-        </div>
-      )}
-    </div>
-  );
-}
-
-// Reuse the CandidateCard component from InstitutionalScanner
-function CandidateCard({ candidate }: { candidate: InstitutionalCandidate }) {
-  const [expanded, setExpanded] = useState(false);
-  const isTake = candidate.tradeGate.decision === "TAKE";
-
-  return (
-    <div
-      className={`rounded-lg border p-4 transition-colors ${
-        isTake ? "border-emerald-700 bg-emerald-950/20" : "border-slate-700 bg-slate-800/30"
-      }`}
-    >
-      {/* Header */}
-      <div className="mb-3 flex flex-wrap items-start justify-between gap-4">
-        <div>
-          <div className="flex items-center gap-2">
-            <h3 className="text-lg font-bold text-slate-100">{candidate.ticker}</h3>
-            <span
-              className={`rounded px-2 py-1 text-xs font-bold ${
-                isTake ? "bg-emerald-600 text-white" : "bg-slate-700 text-slate-300"
-              }`}
-            >
-              {candidate.tradeGate.decision}
-            </span>
-          </div>
-          <p className="text-sm text-slate-400">{candidate.companyName}</p>
-          <p className="text-xs text-slate-500">{candidate.sector}</p>
-        </div>
-        <div className="text-right">
-          <p className="text-2xl font-bold text-slate-100">{formatPrice(candidate.currentPrice)}</p>
-          <p className="text-sm text-slate-400">Alpha: {formatNumber(candidate.alphaScore)}</p>
-        </div>
-      </div>
-
-      {/* Key Metrics */}
-      <div className="mb-3 grid grid-cols-2 gap-4 sm:grid-cols-4">
-        <div>
-          <p className="text-xs text-slate-400">Confidence</p>
-          <p
-            className={`text-sm font-bold ${
-              candidate.confidence.trustworthy ? "text-emerald-400" : "text-amber-400"
-            }`}
-          >
-            {formatNumber(candidate.confidence.confidence)}%
-          </p>
-        </div>
-        <div>
-          <p className="text-xs text-slate-400">Win Rate</p>
-          <p className="text-sm font-bold text-slate-100">
-            {candidate.backtest.valid && candidate.backtest.winRate
-              ? formatNumber(candidate.backtest.winRate) + "%"
-              : "N/A"}
-          </p>
-        </div>
-        <div>
-          <p className="text-xs text-slate-400">Alpha vs SPY</p>
-          <p
-            className={`text-sm font-bold ${
-              (candidate.backtest.alphaAvgReturn ?? 0) > 0 ? "text-emerald-400" : "text-red-400"
-            }`}
-          >
-            {candidate.backtest.alphaAvgReturn ? formatPercent(candidate.backtest.alphaAvgReturn) : "N/A"}
-          </p>
-        </div>
-        <div>
-          <p className="text-xs text-slate-400">Samples</p>
-          <p className="text-sm font-bold text-slate-100">{candidate.backtest.sampleSize}</p>
-        </div>
-      </div>
-
-      {/* Gate Reasons */}
-      <div className="mb-3">
-        <p className="mb-1 text-xs font-bold text-slate-400">Gate Decision</p>
-        <ul className="space-y-1">
-          {candidate.tradeGate.reasons.map((reason, idx) => (
-            <li key={idx} className="text-xs text-slate-300">
-              • {reason}
-            </li>
-          ))}
-        </ul>
-      </div>
-
-      <button
-        onClick={() => setExpanded(!expanded)}
-        className="text-xs font-medium text-slate-400 hover:text-slate-200"
-      >
-        {expanded ? "Show Less ▲" : "Show Details ▼"}
-      </button>
-
-      {expanded && (
-        <div className="mt-4 space-y-4 border-t border-slate-700 pt-4">
-          {/* Expanded details (same as InstitutionalScanner) */}
-          <div>
-            <h4 className="mb-2 text-sm font-bold text-slate-300">Backtest Results</h4>
-            <div className="grid grid-cols-2 gap-2 text-xs sm:grid-cols-3">
-              <div>
-                <span className="text-slate-500">Avg Return:</span>{" "}
-                <span className="text-slate-100">
-                  {candidate.backtest.avgReturn ? formatPercent(candidate.backtest.avgReturn) : "N/A"}
-                </span>
-              </div>
-              <div>
-                <span className="text-slate-500">Max Drawdown:</span>{" "}
-                <span className="text-red-400">
-                  {candidate.backtest.maxDrawdown ? formatPercent(candidate.backtest.maxDrawdown) : "N/A"}
-                </span>
-              </div>
-            </div>
-          </div>
         </div>
       )}
     </div>

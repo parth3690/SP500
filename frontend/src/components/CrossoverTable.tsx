@@ -7,7 +7,7 @@ import clsx from "clsx";
 import { formatMoney, formatPct } from "@/lib/format";
 import type { CrossoverRow } from "@/lib/types";
 
-type SortKey = "ticker" | "companyName" | "sector" | "currentPrice" | "dma50" | "dma200" | "gapPct";
+type SortKey = "ticker" | "companyName" | "sector" | "currentPrice" | "dma50" | "dma200" | "gapPct" | "gapChange5d";
 type SortDir = "asc" | "desc";
 
 function compare(a: unknown, b: unknown): number {
@@ -98,12 +98,13 @@ export default function CrossoverTable(props: {
           <thead className="bg-slate-950/40">
             <tr className={clsx("border-b", accentBorder)}>
               <th className="w-[8%]">{headerCell("ticker", "Ticker")}</th>
-              <th className="w-[28%]">{headerCell("companyName", "Company")}</th>
-              <th className="w-[22%]">{headerCell("sector", "Sector")}</th>
+              <th className="w-[24%]">{headerCell("companyName", "Company")}</th>
+              <th className="w-[18%]">{headerCell("sector", "Sector")}</th>
               <th className="w-[12%]">{headerCell("currentPrice", "Price", true)}</th>
               <th className="w-[10%]">{headerCell("dma50", "50-DMA", true)}</th>
               <th className="w-[10%]">{headerCell("dma200", "200-DMA", true)}</th>
               <th className="w-[10%]">{headerCell("gapPct", "Gap %", true)}</th>
+              <th className="w-[10%]">{headerCell("gapChange5d", "5D Move", true)}</th>
             </tr>
           </thead>
           <tbody>
@@ -147,12 +148,15 @@ export default function CrossoverTable(props: {
                   >
                     {formatPct(r.gapPct)}
                   </td>
+                  <td className="px-3 py-2 text-right text-sm text-slate-300 tabular-nums">
+                    {formatPct(r.gapChange5d)}
+                  </td>
                 </tr>
               );
             })}
             {sorted.length === 0 ? (
               <tr>
-                <td colSpan={7} className="px-4 py-6 text-sm text-slate-400">
+                <td colSpan={8} className="px-4 py-6 text-sm text-slate-400">
                   No stocks near {isGolden ? "golden" : "death"} cross.
                 </td>
               </tr>
@@ -163,8 +167,8 @@ export default function CrossoverTable(props: {
 
       <div className={clsx("border-t px-4 py-3 text-xs text-slate-400", accentBorder)}>
         {isGolden
-          ? "50-DMA is below 200-DMA but within threshold — a bullish crossover may be approaching."
-          : "50-DMA is above 200-DMA but within threshold — a bearish crossover may be approaching."}
+          ? "50-DMA is below the 200-DMA, within threshold, and the gap narrowed over five sessions."
+          : "50-DMA is above the 200-DMA, within threshold, and the gap narrowed over five sessions."}
       </div>
     </div>
   );

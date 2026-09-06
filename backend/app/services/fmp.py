@@ -8,6 +8,7 @@ Set FMP_API_KEY in the environment. When unset, research uses Yahoo last bar onl
 """
 from __future__ import annotations
 
+import math
 import os
 from concurrent.futures import ThreadPoolExecutor
 from datetime import date, datetime, timezone
@@ -276,9 +277,16 @@ def merge_fmp_live_into_research(
         price_f = float(price)
     except (TypeError, ValueError):
         return
+    if not math.isfinite(price_f) or price_f <= 0:
+        return
+
+    quote_symbol = q.get("symbol")
+    if quote_symbol and fmp_symbol(str(quote_symbol)) != fmp_symbol(fmp_symbol_str):
+        return
 
     # Preserve pre-merge values (last daily close from Yahoo in selected range)
-    payload["chartLastClose"] = round(float(payload.get("currentPrice", price_f)), 2)
+    if payload.get("chartLastClose") is None:
+        payload["chartLastClose"] = round(float(payload.get("currentPrice", price_f)), 2)
 
     prev = q.get("previousClose")
     ch = q.get("change")
@@ -286,26 +294,28 @@ def merge_fmp_live_into_research(
     vol = q.get("volume")
 
     payload["currentPrice"] = round(price_f, 2)
+    previous_close_f: Optional[float] = None
     if prev is not None:
         try:
-            payload["previousClose"] = round(float(prev), 2)
+            candidate = float(prev)
+            if math.isfinite(candidate) and candidate > 0:
+                previous_close_f = candidate
+                payload["previousClose"] = round(candidate, 2)
         except (TypeError, ValueError):
             pass
-    if ch is not None:
+
+    if previous_close_f is not None:
+        derived_change = price_f - previous_close_f
+        payload["change"] = round(derived_change, 2)
+        payload["changePct"] = round(derived_change / previous_close_f * 100.0, 2)
+    elif ch is not None:
         try:
             payload["change"] = round(float(ch), 2)
         except (TypeError, ValueError):
             pass
-    if chp is not None:
+    if previous_close_f is None and chp is not None:
         try:
             payload["changePct"] = round(float(chp), 2)
-        except (TypeError, ValueError):
-            pass
-    elif prev is not None:
-        try:
-            p = float(prev)
-            if p != 0:
-                payload["changePct"] = round(((price_f - p) / p) * 100.0, 2)
         except (TypeError, ValueError):
             pass
 

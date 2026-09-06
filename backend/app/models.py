@@ -26,6 +26,8 @@ class MoverRow(BaseModel):
     pctChange: float
     trailingPE: Optional[float] = None
     forwardPE: Optional[float] = None
+    valuationSource: Optional[str] = None
+    valuationAsOf: Optional[datetime] = None
 
 
 class SectorSummaryRow(BaseModel):
@@ -57,6 +59,7 @@ class CrossoverRow(BaseModel):
     dma50: float
     dma200: float
     gapPct: float = Field(..., description="Gap between 50-DMA and 200-DMA as % of 200-DMA. Negative = 50-DMA below 200-DMA.")
+    gapChange5d: float = Field(..., description="Five-session change in the moving-average gap. Positive means the 50-DMA gained on the 200-DMA.")
     signal: str = Field(..., description="'near_golden_cross' or 'near_death_cross'")
 
 
@@ -273,7 +276,7 @@ class AlphaWatchlistRequest(BaseModel):
     maxBeta: Optional[float] = Field(None, ge=0.1, le=5.0)
     riskMode: str = Field("balanced", pattern="^(balanced|aggressive|defensive)$")
     regime: str = Field("auto", pattern="^(auto|risk_on|neutral|risk_off)$")
-    enrichTop: int = Field(20, ge=0, le=50)
+    enrichTop: int = Field(8, ge=0, le=50)
     refresh: bool = False
 
 
@@ -432,8 +435,12 @@ class InstitutionalBacktest(BaseModel):
     medianReturn: Optional[float] = None
     benchmarkAvgReturn: Optional[float] = None
     alphaAvgReturn: Optional[float] = None
+    returnStd: Optional[float] = None
+    alphaStd: Optional[float] = None
     maxDrawdown: Optional[float] = None
     sampleSize: int
+    horizonDays: int = 20
+    overlappingSamples: bool = False
     valid: bool
 
 

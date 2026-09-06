@@ -10,6 +10,7 @@ ENV/
 # Node / Next.js
 node_modules/
 .next/
+.next-evidence*/
 out/
 dist/
 *.tsbuildinfo
@@ -25,3 +26,6 @@ frontend/.env.local
 # OS
 .DS_Store
 Thumbs.db
+
+# Local research snapshots, journals and generated reports
+backend/data/

@@ -38,7 +38,7 @@ ALPHA_SIGNAL_IDS = [
     "revision_proxy",
 ]
 
-ALPHA_CACHE_VERSION = "alpha-inst-v1"
+ALPHA_CACHE_VERSION = "alpha-inst-v2"
 INSTITUTIONAL_OWNERSHIP_MIN = 20.0
 INSTITUTIONAL_TRANSACTION_MIN = 10.0
 
@@ -270,6 +270,9 @@ def _backtest_alpha_signal(
     samples: dict[str, dict[int, list[tuple[float, float]]]] = {
         signal: {20: [], 60: []} for signal in active_directions
     }
+    next_eligible_index: dict[str, dict[int, int]] = {
+        signal: {20: 0, 60: 0} for signal in active_directions
+    }
 
     for idx in range(200, len(stock) - 61, 5):
         p = float(stock.iloc[idx])
@@ -327,7 +330,10 @@ def _backtest_alpha_signal(
                 continue
             sign = 1.0 if direction == "bullish" else -1.0
             for horizon, (stock_fwd, spy_fwd) in forward.items():
+                if idx < next_eligible_index[signal][horizon]:
+                    continue
                 samples[signal][horizon].append((stock_fwd * sign, spy_fwd * sign))
+                next_eligible_index[signal][horizon] = idx + horizon
 
     out: list[dict[str, Any]] = []
     for signal, horizons in samples.items():
@@ -657,12 +663,14 @@ def _third_friday(year: int, month: int) -> date:
 
 
 def _next_monthly_expiry(days_out: int = 45, *, as_of: Optional[date] = None) -> str:
-    target = (as_of or date.today()) + timedelta(days=days_out)
-    expiry = _third_friday(target.year, target.month)
-    if expiry < target:
-        year = target.year + (1 if target.month == 12 else 0)
-        month = 1 if target.month == 12 else target.month + 1
-        expiry = _third_friday(year, month)
+    reference = as_of or date.today()
+    target = reference + timedelta(days=days_out)
+    current = _third_friday(target.year, target.month)
+    next_year = target.year + (1 if target.month == 12 else 0)
+    next_month = 1 if target.month == 12 else target.month + 1
+    following = _third_friday(next_year, next_month)
+    candidates = [expiry for expiry in (current, following) if expiry > reference + timedelta(days=7)]
+    expiry = min(candidates, key=lambda value: abs((value - target).days))
     return expiry.isoformat()
 
 
@@ -774,18 +782,20 @@ def _trade_plan(row: dict[str, Any]) -> dict[str, Any]:
     if option_strategy and option_strike:
         is_premium_sell = "credit spread" in option_strategy.lower() or "cash-secured put" in option_strategy.lower()
         option_category = "Premium 30D" if is_premium_sell else "Directional"
-        option_dte = PREMIUM_SELL_DTE if is_premium_sell else DIRECTIONAL_OPTION_DTE
-        option_expiry = _next_monthly_expiry(option_dte)
+        target_dte = PREMIUM_SELL_DTE if is_premium_sell else DIRECTIONAL_OPTION_DTE
+        option_expiry = _next_monthly_expiry(target_dte)
+        option_dte = (date.fromisoformat(option_expiry) - date.today()).days
         option_iv_gate = "pass" if premium_iv_ok else "below_50"
         option_rules = [
             "Use about 30 DTE for short-premium theta edge.",
-            "Only sell option premium when IV or IV proxy is 50+.",
+            "Historical volatility is only a screen; confirm live contract IV is 50+ before selling premium.",
         ]
         if is_premium_sell:
             option_rationale = (
-                f"IV proxy {iv_proxy:.1f} is >= {PREMIUM_SELL_IV_MIN:.0f}, so this qualifies for a "
-                f"30 DTE premium-selling setup. Use {option_strategy.lower()} around {option_strike:.2f} "
-                f"strike expiring {option_expiry}; manage assignment/spread risk before entry."
+                f"Historical-volatility proxy {iv_proxy:.1f} is >= {PREMIUM_SELL_IV_MIN:.0f}, so this is a "
+                f"30 DTE premium candidate, not a confirmed IV trade. Verify the live contract IV, bid/ask, "
+                f"and open interest before using {option_strategy.lower()} near {option_strike:.2f}, expiring "
+                f"{option_expiry}."
             )
         else:
             option_rationale = (
@@ -798,7 +808,7 @@ def _trade_plan(row: dict[str, Any]) -> dict[str, Any]:
         option_iv_gate = "pass" if premium_iv_ok else "below_50"
         option_rules = [
             "Use about 30 DTE for short-premium theta edge.",
-            "Only sell option premium when IV or IV proxy is 50+.",
+            "Historical volatility is only a screen; confirm live contract IV is 50+ before selling premium.",
         ]
 
     confidence_basis = score
@@ -851,7 +861,7 @@ def compute_alpha_candidates(
     max_beta: Optional[float] = None,
     risk_mode: str = "balanced",
     regime_override: str = "auto",
-    enrich_top: int = 20,
+    enrich_top: int = 8,
     include_lowest: int = 0,
 ) -> dict[str, Any]:
     if close_prices is None or close_prices.empty or "SPY" not in close_prices.columns:
@@ -981,7 +991,8 @@ def compute_alpha_candidates(
         rows.append(row)
 
     rows.sort(key=lambda r: (r["alphaScore"], r["riskAdjustedScore"]), reverse=True)
-    _enrich_candidates(rows, min(enrich_top, max(limit, 0)))
+    enrichment_attempted = min(enrich_top, max(limit, 0), len(rows))
+    _enrich_candidates(rows, enrichment_attempted)
     for row in rows:
         row["tradePlan"] = _trade_plan(row)
     rows.sort(key=lambda r: (r["alphaScore"], r["riskAdjustedScore"]), reverse=True)
@@ -1037,8 +1048,17 @@ def compute_alpha_candidates(
             "sector": sector,
             "maxBeta": max_beta,
             "signals": ALPHA_SIGNAL_IDS,
+            "enrichmentAttempted": enrichment_attempted,
             "warnings": [
-                "Catalyst and revision fields are lightweight proxies, enriched only for top-ranked names.",
+                (
+                    f"Catalyst, revision, and holder enrichment was attempted for the top {enrichment_attempted} ranked names."
+                    if enrichment_attempted > 0
+                    else (
+                        "Catalyst, revision, and holder enrichment was disabled for this scan."
+                        if rows
+                        else "No catalyst, revision, or holder enrichment was needed because no candidate passed the core filters."
+                    )
+                ),
                 "Catalyst and revision signals are not historically backtested without point-in-time fundamentals.",
                 "Institutional scanner uses Yahoo holder-table change or FMP 13F data when available, enriched only for top-ranked names.",
             ],

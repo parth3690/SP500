@@ -35,6 +35,14 @@ export function formatPct(v: number | null | undefined, decimals = 2): string {
   return `${sign}${v.toLocaleString(undefined, { minimumFractionDigits: decimals, maximumFractionDigits: decimals })}%`;
 }
 
+/** Currency price with a leading dollar sign. */
+export function formatPrice(v: number | null | undefined): string {
+  return v == null ? "N/A" : `$${formatMoney(v)}`;
+}
+
+/** Readable alias for percent values used by scanner components. */
+export const formatPercent = formatPct;
+
 /** Price for display (>=1000 no decimals, >=100 one, else two). */
 export function formatMoney(v: number): string {
   if (v >= 1000) return v.toFixed(0);

@@ -246,7 +246,7 @@ export default function AlphaCandidates() {
         maxBeta: maxBeta.trim() ? Number(maxBeta) : undefined,
         riskMode,
         regime,
-        enrichTop: institutionalFilter === "all" ? Math.min(30, requestedLimit) : Math.min(50, requestedLimit),
+        enrichTop: institutionalFilter === "all" ? Math.min(8, requestedLimit) : Math.min(12, requestedLimit),
         refresh: opts?.refresh,
       };
       const payload = universeMode === "watchlist"
@@ -483,7 +483,7 @@ export default function AlphaCandidates() {
               onChange={(e) => setOptionFilter(e.target.value as OptionFilter)}
             >
               <option value="all">All setups</option>
-              <option value="premium_30d">Premium 30D / IV 50+</option>
+              <option value="premium_30d">Premium 30D / vol proxy 50+</option>
               <option value="directional">Directional only</option>
               <option value="no_option">No option idea</option>
             </select>
@@ -1022,7 +1022,7 @@ function CandidateDetail(props: { row: AlphaCandidateRow }) {
                   IV proxy {row.tradePlan.optionIvProxy == null ? "N/A" : `${row.tradePlan.optionIvProxy.toFixed(1)}%`}
                 </span>
                 <span className={row.tradePlan.optionIvGate === "pass" ? "text-emerald-300" : "text-amber-300"}>
-                  {row.tradePlan.optionIvGate === "pass" ? "IV gate pass" : "IV gate below 50"}
+                  {row.tradePlan.optionIvGate === "pass" ? "Vol screen passed; confirm live IV" : "Vol screen below 50"}
                 </span>
               </div>
               <b>{row.tradePlan.optionStrategy}</b>

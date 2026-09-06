@@ -227,7 +227,7 @@ export async function fetchAlphaWatchlist(params: {
     maxBeta: params.maxBeta,
     riskMode: params.riskMode ?? "balanced",
     regime: params.regime ?? "auto",
-    enrichTop: params.enrichTop ?? 20,
+    enrichTop: params.enrichTop ?? 8,
     refresh: params.refresh === true,
   });
   return parseJson<AlphaCandidatesResponse>(text, 200);

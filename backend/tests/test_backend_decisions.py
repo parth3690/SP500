@@ -8,6 +8,7 @@ import numpy as np
 import pandas as pd
 from pydantic import ValidationError
 
+import app.main as main_module
 from app.models import AgentBotHistoryItem, AgentBotRunResponse, Constituent
 from app.services.agent_bot import (
     _compute_outcomes,
@@ -39,11 +40,12 @@ from app.services.institutional_scanner import (
     _run_walk_forward_backtest,
 )
 from app.services.crossovers import compute_crossovers
-from app.services.cache import PRICE_DATA_CACHE, price_cache_get, price_cache_set
-from app.services.fmp import parse_fmp_institutional_metrics
-from app.services.market_conditions import _download_close, _risk_assessment
-from app.services.prices import fetch_close_prices, fetch_fmp_price_history
+from app.services.cache import PRICE_DATA_CACHE, VALUATION_CACHE, price_cache_get, price_cache_set
+from app.services.fmp import merge_fmp_live_into_research, parse_fmp_institutional_metrics
+from app.services.market_conditions import _download_close, _parse_multpl_pe_table, _risk_assessment
+from app.services.prices import _normalize_close_frame, fetch_close_prices, fetch_fmp_price_history
 from app.services.research import _sanitize_fundamentals, compute_research
+from app.services.valuations import _parse_screener_quotes, fetch_pe_metrics
 from app.services.weekly_ma_scan import compute_weekly_ma_watch
 
 
@@ -171,10 +173,13 @@ class TradeDirectionTests(unittest.TestCase):
         self.assertEqual(plan["action"], "BUY")
         self.assertEqual(plan["optionStrategy"], "Bull put credit spread")
         self.assertEqual(plan["optionCategory"], "Premium 30D")
-        self.assertEqual(plan["optionDte"], 30)
+        self.assertLessEqual(abs(plan["optionDte"] - 30), 18)
         self.assertEqual(plan["optionIvGate"], "pass")
         self.assertEqual(plan["optionIvProxy"], 55.0)
-        self.assertIn("Only sell option premium when IV or IV proxy is 50+.", plan["optionRules"])
+        self.assertIn(
+            "Historical volatility is only a screen; confirm live contract IV is 50+ before selling premium.",
+            plan["optionRules"],
+        )
 
     def test_low_iv_bullish_plan_avoids_short_premium(self) -> None:
         row = {
@@ -190,7 +195,7 @@ class TradeDirectionTests(unittest.TestCase):
         self.assertEqual(plan["action"], "BUY")
         self.assertEqual(plan["optionStrategy"], "Long call")
         self.assertEqual(plan["optionCategory"], "Directional")
-        self.assertEqual(plan["optionDte"], 45)
+        self.assertLessEqual(abs(plan["optionDte"] - 45), 18)
         self.assertEqual(plan["optionIvGate"], "below_50")
         self.assertNotEqual(plan["optionCategory"], "Premium 30D")
 
@@ -234,6 +239,10 @@ class TradeDirectionTests(unittest.TestCase):
         self.assertEqual(
             _next_monthly_expiry(45, as_of=date(2026, 1, 1)),
             "2026-02-20",
+        )
+        self.assertEqual(
+            _next_monthly_expiry(45, as_of=date(2026, 9, 5)),
+            "2026-10-16",
         )
 
     def test_downtrend_scores_as_bearish(self) -> None:
@@ -327,6 +336,23 @@ class DataIntegrityTests(unittest.TestCase):
         self.assertEqual(risk, "Elevated")
         self.assertEqual(confidence, "Medium")
 
+        coverage, _, _ = _risk_assessment(10, 0, 16)
+        self.assertEqual(coverage, 63)
+
+    def test_multpl_pe_parser_uses_value_column_and_rejects_year_artifacts(self) -> None:
+        table = pd.DataFrame(
+            {
+                "Date": ["Sep 4, 2026", "Sep 1, 2026", "Aug 1, 2026", "Jun 1, 2026"],
+                "Value": ["† 26.36", "† 26.04", "26.11", "2002.0"],
+            }
+        )
+
+        parsed = _parse_multpl_pe_table(table)
+
+        self.assertEqual(parsed["2026-09"], 26.36)
+        self.assertEqual(parsed["2026-08"], 26.11)
+        self.assertNotIn("2026-06", parsed)
+
     def test_growth_value_is_never_used_as_an_earnings_date(self) -> None:
         info = {"earningsQuarterlyGrowth": 0.25, "shortName": "Example"}
         with patch("yfinance.Ticker") as ticker:
@@ -344,6 +370,27 @@ class DataIntegrityTests(unittest.TestCase):
         _, meta = compute_crossovers(constituents, prices, threshold_pct=10.0)
         self.assertEqual(meta["computed"], 1)
         self.assertEqual(meta["skipped"], 1)
+
+    def test_crossover_requires_five_day_convergence(self) -> None:
+        index = pd.bdate_range("2025-01-01", periods=220)
+        prices = pd.DataFrame(
+            {
+                "CONV": [100.0] * 150 + [80.0] * 50 + list(np.linspace(80.0, 100.0, 20)),
+                "DIV": [100.0] * 150 + [80.0] * 50 + list(np.linspace(80.0, 60.0, 20)),
+            },
+            index=index,
+        )
+        constituents = [
+            Constituent(ticker=ticker, yahooTicker=ticker, companyName=ticker, sector="Industrials")
+            for ticker in prices.columns
+        ]
+
+        rows, _ = compute_crossovers(constituents, prices, threshold_pct=25.0)
+        by_ticker = {row["ticker"]: row for row in rows}
+
+        self.assertEqual(by_ticker["CONV"]["signal"], "near_golden_cross")
+        self.assertGreater(by_ticker["CONV"]["gapChange5d"], 0)
+        self.assertNotIn("DIV", by_ticker)
 
     def test_weekly_ma_watch_matches_dip_near_and_reclaim_rules(self) -> None:
         index = pd.date_range("2022-01-07", periods=202, freq="W-FRI")
@@ -399,6 +446,30 @@ class DataIntegrityTests(unittest.TestCase):
             self.assertIsNone(price_cache_get("2019-01-01", "2026-08-18"))
         finally:
             PRICE_DATA_CACHE.clear()
+
+    def test_forced_dashboard_refresh_reuses_recent_validated_prices(self) -> None:
+        index = pd.bdate_range("2025-01-01", periods=260)
+        frame = pd.DataFrame({"AAA": np.linspace(100.0, 120.0, len(index))}, index=index)
+        original_refresh_time = main_module._LAST_PRICE_REFRESH_AT
+        main_module._LAST_PRICE_REFRESH_AT = None
+        try:
+            with (
+                patch("app.main.fetch_close_prices", return_value=frame) as fetch,
+                patch("app.main.price_cache_get", return_value=frame),
+                patch("app.main.price_cache_set"),
+            ):
+                first = main_module._get_shared_price_data(
+                    ["AAA"], date(2025, 1, 1), date(2026, 1, 1), refresh=True
+                )
+                second = main_module._get_shared_price_data(
+                    ["AAA"], date(2025, 1, 1), date(2026, 1, 1), refresh=True
+                )
+
+            self.assertIs(first, frame)
+            self.assertIs(second, frame)
+            fetch.assert_called_once()
+        finally:
+            main_module._LAST_PRICE_REFRESH_AT = original_refresh_time
 
     def test_market_close_falls_back_when_yahoo_returns_empty(self) -> None:
         fred_rows = [("2026-01-02", 100.0), ("2026-01-05", 101.0)]
@@ -457,6 +528,61 @@ class DataIntegrityTests(unittest.TestCase):
         self.assertEqual(set(prices.columns), {"AAA", "BBB"})
         self.assertEqual(prices.attrs["coveragePct"], 100.0)
 
+    def test_close_frame_drops_future_and_non_tradeable_values(self) -> None:
+        frame = pd.DataFrame(
+            {
+                "AAA": [100.0, 0.0, np.inf, 110.0],
+                "BAD": [0.0, np.nan, -5.0, 20.0],
+            },
+            index=pd.to_datetime(["2026-01-01", "2026-01-02", "2026-01-03", "2026-01-04"]),
+        )
+
+        normalized = _normalize_close_frame(frame, date(2026, 1, 3))
+
+        self.assertEqual(list(normalized.columns), ["AAA"])
+        self.assertEqual(list(normalized.index), [pd.Timestamp("2026-01-01")])
+        self.assertEqual(float(normalized.iloc[0]["AAA"]), 100.0)
+        self.assertEqual(normalized.attrs["priceAsOf"], "2026-01-01")
+
+    def test_bulk_valuation_parser_matches_exact_symbols_and_rejects_negative_pe(self) -> None:
+        parsed = _parse_screener_quotes(
+            [
+                {"symbol": "BRK-B", "trailingPE": 17.25, "forwardPE": 19.5},
+                {"symbol": "LOSS", "trailingPE": -12.0, "forwardPE": None},
+                {"symbol": "OTHER", "trailingPE": 10.0, "forwardPE": 11.0},
+            ],
+            {"BRK-B": "BRK.B", "LOSS": "LOSS"},
+            "2026-01-01T00:00:00Z",
+        )
+
+        self.assertEqual(parsed["BRK.B"]["trailingPE"], 17.25)
+        self.assertIsNone(parsed["LOSS"]["trailingPE"])
+        self.assertNotIn("OTHER", parsed)
+
+    def test_large_valuation_request_uses_bulk_screener(self) -> None:
+        VALUATION_CACHE.clear()
+        tickers = [f"T{i:02d}" for i in range(21)]
+        payload = {
+            ticker: {
+                "trailingPE": 20.0,
+                "forwardPE": 18.0,
+                "valuationSource": "Yahoo Finance Screener",
+                "valuationAsOf": "2026-01-01T00:00:00Z",
+            }
+            for ticker in tickers
+        }
+        try:
+            with (
+                patch("app.services.valuations._fetch_bulk_screener", return_value=(payload, True)) as bulk,
+                patch("app.services.valuations._fetch_one", side_effect=AssertionError("no fan-out")),
+            ):
+                metrics = fetch_pe_metrics(tickers)
+
+            bulk.assert_called_once_with(tickers)
+            self.assertEqual(len(metrics), 21)
+        finally:
+            VALUATION_CACHE.clear()
+
     def test_fmp_fills_small_residual_from_a_large_request(self) -> None:
         index = pd.bdate_range("2026-01-02", periods=3)
         initial = pd.DataFrame({"AAA": [100.0, 101.0, 102.0]}, index=index)
@@ -474,7 +600,7 @@ class DataIntegrityTests(unittest.TestCase):
             patch(
                 "app.services.prices._download_chunk",
                 side_effect=[initial, pd.DataFrame()],
-            ),
+            ) as download,
             patch("app.services.prices._fetch_fmp_close_frame", return_value=fmp) as fallback,
         ):
             prices = fetch_close_prices(
@@ -484,6 +610,7 @@ class DataIntegrityTests(unittest.TestCase):
             )
 
         fallback.assert_called_once()
+        download.assert_called_once()
         self.assertEqual(set(prices.columns), {"AAA", "BBB"})
         self.assertEqual(prices.attrs["coveragePct"], 100.0)
 
@@ -533,7 +660,7 @@ class DataIntegrityTests(unittest.TestCase):
             "change": -4.65,
             "changePercentage": -14.2,
             "volume": 28_095_864,
-            "timestamp": 1_785_000_000,
+            "timestamp": int(datetime(2026, 1, 2, tzinfo=timezone.utc).timestamp()),
         }
 
         with (
@@ -547,7 +674,7 @@ class DataIntegrityTests(unittest.TestCase):
                 "Hims & Hers",
                 "Healthcare",
                 start_date=date(2025, 1, 2),
-                end_date=date(2025, 12, 31),
+                end_date=date(2026, 1, 2),
             )
 
         self.assertEqual(payload["currentPrice"], 28.09)
@@ -559,6 +686,63 @@ class DataIntegrityTests(unittest.TestCase):
         cleaned = _sanitize_fundamentals({"trailingPE": -561.8, "forwardPE": 21.5})
         self.assertIsNone(cleaned["trailingPE"])
         self.assertEqual(cleaned["forwardPE"], 21.5)
+
+    def test_historical_research_does_not_overlay_todays_quote(self) -> None:
+        history = self._ohlcv_frame(np.linspace(100.0, 120.0, 260))
+        fundamentals = {
+            "trailingPE": 20.0,
+            "forwardPE": 18.0,
+            "marketCap": 1_000_000_000,
+            "fiftyTwoWeekHigh": 125.0,
+            "fiftyTwoWeekLow": 90.0,
+            "beta": 1.0,
+            "dividendYield": 0.01,
+            "source": "test",
+        }
+        with (
+            patch("app.services.research.fetch_single_ticker_ohlcv", return_value=history),
+            patch("app.services.research.fetch_ticker_info", return_value=fundamentals),
+            patch("app.services.research.fetch_fmp_quote", side_effect=AssertionError("quote should not be fetched")),
+        ):
+            payload = compute_research(
+                "TEST",
+                "Test Company",
+                "Industrials",
+                start_date=date(2025, 1, 2),
+                end_date=date(2025, 12, 31),
+                include_live_quote=False,
+            )
+
+        expected_history = history.loc[history.index <= pd.Timestamp("2025-12-31"), "Close"]
+        self.assertEqual(payload["currentPrice"], round(float(expected_history.iloc[-1]), 2))
+        self.assertLessEqual(payload["ohlcv"]["dates"][-1], "2025-12-31")
+        self.assertNotIn("liveQuote", payload)
+        self.assertNotIn("chartLastClose", payload)
+
+    def test_live_quote_refresh_preserves_chart_close_and_derives_change(self) -> None:
+        payload = {
+            "currentPrice": 101.0,
+            "previousClose": 100.0,
+            "change": 1.0,
+            "changePct": 1.0,
+            "chartLastClose": 98.0,
+        }
+        merge_fmp_live_into_research(
+            payload,
+            fmp_symbol_str="TEST",
+            quote={
+                "symbol": "TEST",
+                "price": 105.0,
+                "previousClose": 100.0,
+                "change": 999.0,
+                "changePercentage": 999.0,
+            },
+        )
+
+        self.assertEqual(payload["chartLastClose"], 98.0)
+        self.assertEqual(payload["currentPrice"], 105.0)
+        self.assertEqual(payload["change"], 5.0)
+        self.assertEqual(payload["changePct"], 5.0)
 
 
 class InstitutionalScannerTests(unittest.TestCase):
@@ -721,6 +905,32 @@ class InstitutionalScannerTests(unittest.TestCase):
         # Base scenario stresses the 4.0% average return, so result will be less
         base_avg_return = simulation["scenarios"]["base"]["avgReturn"]
         self.assertLess(base_avg_return, 4.0)  # Should be reduced by costs
+
+    def test_simulation_stresses_benchmark_relative_alpha(self) -> None:
+        index = pd.bdate_range("2024-01-01", periods=300)
+        stock = pd.Series(np.linspace(100.0, 120.0, len(index)), index=index)
+        spy = pd.Series(np.linspace(100.0, 110.0, len(index)), index=index)
+        weak = {
+            "winRate": 65.0,
+            "avgReturn": 10.0,
+            "alphaAvgReturn": 0.25,
+            "alphaStd": 1.0,
+            "sampleSize": 25,
+            "valid": True,
+        }
+        strong = {**weak, "alphaAvgReturn": 4.0}
+
+        weak_result = _run_simulation_validation(
+            stock, spy, spy, weak, risk_mode="balanced", regime="auto"
+        )
+        strong_result = _run_simulation_validation(
+            stock, spy, spy, strong, risk_mode="balanced", regime="auto"
+        )
+
+        self.assertLess(
+            weak_result["scenarios"]["base"]["avgReturn"],
+            strong_result["scenarios"]["base"]["avgReturn"],
+        )
 
     def test_confidence_calibrates_from_backtest_and_simulation(self) -> None:
         """Confidence should be computed from multiple signals."""
@@ -891,6 +1101,20 @@ class InstitutionalScannerTests(unittest.TestCase):
             self.assertGreater(backtest["sampleSize"], 0)
             # Win rate should reflect trades made before reversal
             self.assertGreater(backtest["winRate"], 0.0)
+
+    def test_walk_forward_samples_do_not_overlap(self) -> None:
+        index = pd.bdate_range("2023-01-01", periods=500)
+        stock = pd.Series(np.geomspace(100.0, 1500.0, len(index)), index=index)
+        spy = pd.Series(np.geomspace(100.0, 150.0, len(index)), index=index)
+
+        backtest = _run_walk_forward_backtest(
+            stock, spy, spy, risk_mode="balanced", regime="auto"
+        )
+
+        self.assertTrue(backtest["valid"])
+        self.assertFalse(backtest["overlappingSamples"])
+        self.assertEqual(backtest["horizonDays"], 20)
+        self.assertLessEqual(backtest["sampleSize"], 14)
 
     def test_walk_forward_backtest_requires_sufficient_history(self) -> None:
         """Backtest should require at least 260 days of history."""

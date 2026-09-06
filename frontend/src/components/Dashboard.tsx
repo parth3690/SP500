@@ -177,11 +177,25 @@ export default function Dashboard() {
     }
   };
 
+  const refreshAll = async () => {
+    // Load the widest history first; the backend reuses that validated frame
+    // for every shorter dashboard calculation in this refresh cycle.
+    await runWeeklyMaFetch({ refresh: true });
+    await Promise.all([
+      runFetch({ refresh: true }),
+      runCrossoverFetch({ refresh: true }),
+      runOversoldFetch({ refresh: true }),
+      runOverboughtFetch({ refresh: true }),
+      runDailyOversoldFetch({ refresh: true }),
+      runDailyOverboughtFetch({ refresh: true }),
+    ]);
+  };
+
   // Fire ALL fetches in parallel on mount for fastest initial load
   useEffect(() => {
+    void runWeeklyMaFetch();
     void runFetch();
     void runCrossoverFetch();
-    void runWeeklyMaFetch();
     void runOversoldFetch();
     void runOverboughtFetch();
     void runDailyOversoldFetch();
@@ -282,15 +296,7 @@ export default function Dashboard() {
                 : "bg-emerald-600 text-white hover:bg-emerald-500"
             )}
             disabled={refreshingAny}
-            onClick={() => {
-              void runFetch({ refresh: true });
-              void runCrossoverFetch({ refresh: true });
-              void runWeeklyMaFetch({ refresh: true });
-              void runOversoldFetch({ refresh: true });
-              void runOverboughtFetch({ refresh: true });
-              void runDailyOversoldFetch({ refresh: true });
-              void runDailyOverboughtFetch({ refresh: true });
-            }}
+            onClick={() => void refreshAll()}
           >
             {refreshingAny ? (
               <>
@@ -723,7 +729,7 @@ export default function Dashboard() {
             <p className="text-sm text-slate-400">
               Stocks where the 50-DMA and 200-DMA are within{" "}
               <span className="font-medium text-slate-200">{crossoverData.thresholdPct}%</span> of
-              each other — potential crossover incoming.
+              each other and converging over the last five sessions.
             </p>
           </div>
           <div className="space-y-4">

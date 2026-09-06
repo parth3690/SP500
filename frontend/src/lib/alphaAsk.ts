@@ -3,7 +3,7 @@ import type { AlphaCandidateRow, AlphaCandidatesResponse } from "@/lib/types";
 
 export const ASK_ALPHA_EXAMPLES = [
   "Which are the best buy candidates?",
-  "Show premium 30D option setups with IV 50+",
+  "Show 30D premium candidates with vol proxy 50+",
   "Which stocks have institutions adding?",
   "Compare the top 3 by risk adjusted score",
   "What has strong relative strength vs SPY and sector?",
@@ -164,7 +164,7 @@ function marketSummary(context: AskAlphaContext) {
   const inst = rows.filter((row) => row.institutionalScannerPass).length;
   return [
     `Market read: ${String(data.marketRegime.effectiveState).replace("_", " ")} (${data.marketRegime.spyTrend}), SPY drawdown ${data.marketRegime.spyDrawdownPct == null ? "N/A" : formatPct(data.marketRegime.spyDrawdownPct)}.`,
-    `Visible scan: ${rows.length} candidates, ${buys} BUY, ${sells} SELL, ${premium} premium 30D option setup(s), ${inst} institutional accumulation pass(es).`,
+    `Visible scan: ${rows.length} candidates, ${buys} BUY, ${sells} SELL, ${premium} premium 30D volatility-screen candidate(s) requiring live-IV confirmation, ${inst} institutional accumulation pass(es).`,
     rows[0] ? `Top candidate: ${compactRow(rows[0])}` : "No visible rows under current filters.",
   ].join("\n");
 }

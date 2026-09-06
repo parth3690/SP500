@@ -15,9 +15,10 @@ import {
   type FactorInputs,
 } from "@/lib/optionSuggestions";
 import { formatNumber, formatLarge as formatLargeMoney, formatVol } from "@/lib/format";
-import { toISODate, daysAgo } from "@/lib/date";
+import { toLocalISODate, daysAgo } from "@/lib/date";
 import { getVolatilityAndPathSignals, type VolatilityPathSignals } from "@/lib/screening";
 import type { ResearchData } from "@/lib/types";
+import TickerEvidence from "@/components/TickerEvidence";
 
 /* eslint-disable @typescript-eslint/no-explicit-any */
 declare global {
@@ -68,7 +69,7 @@ export default function ResearchPage() {
 
   // Date range state
   const [startDate, setStartDate] = useState(() => daysAgo(365));
-  const [endDate, setEndDate] = useState(() => toISODate(new Date()));
+  const [endDate, setEndDate] = useState(() => toLocalISODate(new Date()));
   const [activePreset, setActivePreset] = useState<number | null>(365);
 
   // Search state
@@ -105,6 +106,7 @@ export default function ResearchPage() {
     return getVolatilityAndPathSignals(validClose, data.currentPrice);
   }, [data]);
   const optionIvProxy = useMemo(() => getIvProxyFromCloses(data?.ohlcv?.close ?? []), [data]);
+  const lastChartDate = data?.ohlcv?.dates?.at(-1) ?? data?.dateRangeEnd;
 
   // ── Data fetcher ────────────────────────────────────────────────────────
   const loadData = useCallback(
@@ -535,6 +537,8 @@ export default function ResearchPage() {
     death_cross: { text: "Death Cross Active", color: "text-violet-300" },
     near_golden_cross: { text: "Near Golden Cross", color: "text-amber-400" },
     near_death_cross: { text: "Near Death Cross", color: "text-violet-400" },
+    bullish_alignment: { text: "50-DMA Above 200-DMA", color: "text-emerald-400" },
+    bearish_alignment: { text: "50-DMA Below 200-DMA", color: "text-red-400" },
     none: { text: "No Crossover Signal", color: "text-slate-400" },
   };
   const cs = crossoverLabel[data.crossover.signal] ?? crossoverLabel.none;
@@ -659,18 +663,20 @@ export default function ResearchPage() {
           <span className="text-[11px] text-slate-500">
             {data.liveQuote ? (
               <>
-                Live quote via {data.liveQuote.source}
-                {data.liveQuote.asOf ? ` · ${data.liveQuote.asOf}` : ""}. Chart: daily closes through {data.dateRangeEnd}
+                Latest quote via {data.liveQuote.source}
+                {data.liveQuote.asOf ? ` · ${data.liveQuote.asOf}` : ""}. Chart close through {lastChartDate}
                 {data.chartLastClose != null && (
                   <> · last bar close ${fmt(data.chartLastClose)}</>
                 )}
               </>
             ) : (
-              <>Last close for selected range · {data.dateRangeEnd}</>
+              <>Close for selected range · {lastChartDate}</>
             )}
           </span>
         </div>
       </header>
+
+      <TickerEvidence ticker={ticker} />
 
       {/* ── Date Range Picker ── */}
       <div className="mt-5 rounded-xl border border-slate-800 bg-slate-900/30 p-4">
@@ -689,7 +695,7 @@ export default function ResearchPage() {
                 )}
                 onClick={() => {
                   const newStart = daysAgo(p.days);
-                  const newEnd = toISODate(new Date());
+                  const newEnd = toLocalISODate(new Date());
                   setStartDate(newStart);
                   setEndDate(newEnd);
                   setActivePreset(p.days);
@@ -719,7 +725,7 @@ export default function ResearchPage() {
               type="date"
               value={endDate}
               min={startDate}
-              max={toISODate(new Date())}
+              max={toLocalISODate(new Date())}
               className="rounded-md border border-slate-700 bg-slate-950/60 px-2.5 py-1.5 text-xs text-slate-200 outline-none focus:border-amber-500/50 focus:ring-1 focus:ring-amber-500/25 transition-colors [color-scheme:dark]"
               onChange={(e) => {
                 setEndDate(e.target.value);
@@ -804,10 +810,10 @@ export default function ResearchPage() {
         const factorsUsed = "factorsUsed" in suggestion ? (suggestion as { factorsUsed: string[] }).factorsUsed : null;
         const ivGateLabel =
           suggestion.ivGate === "pass"
-            ? "IV gate 50+"
+            ? "Vol proxy 50+; verify IV"
             : suggestion.ivGate === "below_50"
-              ? "IV gate below 50"
-              : "IV gate N/A";
+              ? "Vol proxy below 50"
+              : "Vol screen N/A";
         return (
           <div
             className={clsx(
@@ -912,10 +918,10 @@ export default function ResearchPage() {
         const factorsUsed = leaps && "factorsUsed" in leaps ? (leaps as { factorsUsed: string[] }).factorsUsed : null;
         const ivGateLabel =
           leaps?.ivGate === "pass"
-            ? "IV gate 50+"
+            ? "Vol proxy 50+; verify IV"
             : leaps?.ivGate === "below_50"
-              ? "IV gate below 50"
-              : "IV gate N/A";
+              ? "Vol proxy below 50"
+              : "Vol screen N/A";
         return (
           <div
             className={clsx(
@@ -1020,6 +1026,8 @@ export default function ResearchPage() {
           <div className={clsx("rounded-full border px-4 py-1.5 text-sm font-semibold", {
             "border-amber-500/40 bg-amber-500/10 text-amber-300": data.crossover.signal.includes("golden"),
             "border-violet-500/40 bg-violet-500/10 text-violet-300": data.crossover.signal.includes("death"),
+            "border-emerald-500/40 bg-emerald-500/10 text-emerald-300": data.crossover.signal === "bullish_alignment",
+            "border-red-500/40 bg-red-500/10 text-red-300": data.crossover.signal === "bearish_alignment",
             "border-slate-700 bg-slate-800/50 text-slate-400": data.crossover.signal === "none",
           })}>
             {cs.text}
@@ -1132,8 +1140,8 @@ export default function ResearchPage() {
 
       {/* ── Quantitative Trading Strategies ── */}
       <div className="mt-8">
-        <h2 className="text-lg font-semibold tracking-tight text-slate-100">Quantitative Trading Strategies</h2>
-        <p className="mt-1 text-sm text-slate-400">Nine algorithmic models analyzing {data.ticker} from different angles.</p>
+        <h2 className="text-lg font-semibold text-slate-100">Technical feature readings</h2>
+        <p className="mt-1 text-sm text-slate-400">Unvalidated indicator rules for {data.ticker}. Strength scores are not calibrated probabilities.</p>
 
         <div className="mt-4 grid grid-cols-1 gap-4 md:grid-cols-2 xl:grid-cols-3">
           {data.strategies.map((s) => (
@@ -1141,9 +1149,6 @@ export default function ResearchPage() {
           ))}
         </div>
       </div>
-
-      {/* ── Quantitative Stock Screening Guide ── */}
-      <QuantitativeScreeningGuide researchData={data} volatilitySignals={volatilitySignals} />
 
       {/* Footer spacer */}
       <div className="h-12" />
@@ -1237,7 +1242,7 @@ function StrategyCard({ strategy }: { strategy: ResearchData["strategies"][numbe
             style={{ width: `${s.confidence}%` }}
           />
         </div>
-        <div className="mt-1 text-center text-[11px] font-semibold text-slate-300">{s.confidence.toFixed(1)}% Confidence</div>
+        <div className="mt-1 text-center text-[11px] font-semibold text-slate-300">{s.confidence.toFixed(1)}% Signal strength</div>
       </div>
 
       {/* Reasoning toggle */}
@@ -1277,19 +1282,6 @@ function StrategyCard({ strategy }: { strategy: ResearchData["strategies"][numbe
     </div>
   );
 }
-
-// ── Quantitative Stock Screening (6 formulas, compact + green/red) ─────────
-
-const SCREENING_ROWS: { id: string; formula: string; question: string; green: string; red: string }[] = [
-  { id: "bayes", formula: "Bayes", question: "Signal real?", green: "Posterior > 60%", red: "< 40%" },
-  { id: "gbm", formula: "GBM", question: "Price range?", green: "Upside 2× downside", red: "10th pct < −20%" },
-  { id: "ito", formula: "Itô", question: "Options move?", green: "Gamma + catalyst", red: "Theta > 0.05/day" },
-  { id: "bs", formula: "Black-Scholes", question: "Options mispriced?", green: "IV Rank < 20 or > 70", red: "IV 40–60" },
-  { id: "markowitz", formula: "Markowitz", question: "Worth adding?", green: "Sharpe > 1, Corr < 0.3", red: "Corr > 0.8" },
-  { id: "mc", formula: "Monte Carlo", question: "Real odds?", green: "P(+20%) > 2× P(−20%)", red: "VaR too high" },
-];
-
-type ScreeningResult = "green" | "red" | "review";
 
 function getIvProxyFromCloses(values: (number | null)[]): number | null {
   const validClose = values.filter((value): value is number => value != null && value > 0);
@@ -1337,163 +1329,4 @@ function getFactorInputs(
     beta: data.fundamentals?.beta ?? null,
     ivProxy: derivedIvProxy,
   };
-}
-
-/** Uses precomputed volatilitySignals when provided (same as factor inputs — single source of truth). */
-function getScreeningResults(
-  data: ResearchData | null,
-  volatilitySignals?: VolatilityPathSignals | null
-): ScreeningResult[] {
-  if (!data) return SCREENING_ROWS.map(() => "review");
-  const close = data.ohlcv?.close ?? [];
-  const validClose = close.filter((c): c is number => c != null);
-  const signals = volatilitySignals ?? getVolatilityAndPathSignals(validClose, data.currentPrice);
-
-  let latestRsi: number | null = data.latestRSI ?? null;
-  if (latestRsi == null && data.indicators?.rsi) {
-    const rsi = data.indicators.rsi;
-    for (let i = rsi.length - 1; i >= 0; i--) if (rsi[i] != null) { latestRsi = rsi[i]!; break; }
-  }
-  const results: ScreeningResult[] = [];
-
-  // Bayes: RSI
-  if (latestRsi != null) {
-    if (latestRsi <= 35 || latestRsi >= 65) results.push("green");
-    else if (latestRsi >= 40 && latestRsi <= 60) results.push("red");
-    else results.push("review");
-  } else results.push("review");
-
-  // GBM
-  if (signals) {
-    if (signals.gbmBullish) results.push("green");
-    else if (signals.gbmBearish) results.push("red");
-    else results.push("review");
-  } else results.push("review");
-
-  results.push("review");
-  results.push("review");
-
-  const beta = data.fundamentals?.beta;
-  if (beta != null) {
-    if (beta < 0.9) results.push("green");
-    else if (beta > 1.4) results.push("red");
-    else results.push("review");
-  } else results.push("review");
-
-  // Monte Carlo
-  if (signals) {
-    if (signals.mcBullish) results.push("green");
-    else if (signals.mcBearish) results.push("red");
-    else results.push("review");
-  } else results.push("review");
-
-  return results;
-}
-
-function getScreeningSummary(results: ScreeningResult[]) {
-  const pass = results.filter((r) => r === "green").length;
-  const fail = results.filter((r) => r === "red").length;
-  const review = results.filter((r) => r === "review").length;
-  return { pass, fail, review, total: results.length };
-}
-
-function getSuggestedNextMove(results: ScreeningResult[]): { text: string; tone: "green" | "red" | "neutral" } {
-  const { pass, fail, review } = getScreeningSummary(results);
-  if (pass >= 4 && fail <= 1) {
-    return {
-      text: "Screen leans bullish. Consider adding to watchlist; if RSI supports (oversold), align with LEAPS suggestion and 9-condition checklist before entry.",
-      tone: "green",
-    };
-  }
-  if (fail >= 4) {
-    return {
-      text: "Screen leans bearish or mixed. Avoid new long LEAPS here unless you have a strong catalyst view; consider hedging or waiting for better setup.",
-      tone: "red",
-    };
-  }
-  if (pass >= 2 && fail >= 2) {
-    return {
-      text: "Mixed signals. Review each formula row above; focus on Bayes (RSI) and GBM/Monte Carlo for conviction. Use LEAPS only if your thesis overrides red flags.",
-      tone: "neutral",
-    };
-  }
-  return {
-    text: "Many results are Review (insufficient or neutral data). Gather more data (e.g. options/IV for Itô/BS) or wait for clearer RSI/volatility before committing.",
-    tone: "neutral",
-  };
-}
-
-function QuantitativeScreeningGuide({
-  researchData,
-  volatilitySignals,
-}: {
-  researchData?: ResearchData | null;
-  volatilitySignals?: VolatilityPathSignals | null;
-}) {
-  const results = useMemo(
-    () => getScreeningResults(researchData ?? null, volatilitySignals),
-    [researchData, volatilitySignals]
-  );
-  const summary = useMemo(() => getScreeningSummary(results), [results]);
-  const nextMove = useMemo(() => getSuggestedNextMove(results), [results]);
-
-  return (
-    <div className="mt-10 rounded-xl border border-cyan-800/50 bg-slate-900/40 p-4">
-      <h2 className="text-base font-semibold text-slate-100">Quantitative Stock Screening</h2>
-      <p className="mt-0.5 text-xs text-slate-400">Bayes · GBM · Itô · Black-Scholes · Markowitz · Monte Carlo — Pass = favorable, Fail = unfavorable, Review = need more data or neutral.</p>
-      <div className="mt-3 overflow-x-auto rounded-lg border border-slate-700/60">
-        <table className="w-full min-w-[480px] text-left text-xs">
-          <thead>
-            <tr className="border-b border-slate-700 bg-slate-800/50">
-              <th className="px-2 py-1.5 font-semibold text-slate-300">Formula</th>
-              <th className="px-2 py-1.5 font-semibold text-slate-300">Question</th>
-              <th className="px-2 py-1.5 font-semibold text-emerald-400/90">Green</th>
-              <th className="px-2 py-1.5 font-semibold text-rose-400/90">Red</th>
-              <th className="px-2 py-1.5 font-semibold text-slate-400 w-20 text-center">Result</th>
-            </tr>
-          </thead>
-          <tbody>
-            {SCREENING_ROWS.map((row, i) => {
-              const res = results[i] ?? "review";
-              return (
-                <tr key={row.id} className="border-b border-slate-800/80 hover:bg-slate-800/30">
-                  <td className="px-2 py-1.5 font-medium text-cyan-200/90">{row.formula}</td>
-                  <td className="px-2 py-1.5 text-slate-400">{row.question}</td>
-                  <td className="px-2 py-1.5 text-emerald-300/90">{row.green}</td>
-                  <td className="px-2 py-1.5 text-rose-300/90">{row.red}</td>
-                  <td className="px-2 py-1.5 text-center">
-                    {res === "green" && <span className="inline-flex items-center gap-1 rounded bg-emerald-500/20 px-1.5 py-0.5 text-[10px] font-medium text-emerald-300"><span className="h-1.5 w-1.5 rounded-full bg-emerald-400" />Pass</span>}
-                    {res === "red" && <span className="inline-flex items-center gap-1 rounded bg-rose-500/20 px-1.5 py-0.5 text-[10px] font-medium text-rose-300"><span className="h-1.5 w-1.5 rounded-full bg-rose-400" />Fail</span>}
-                    {res === "review" && <span className="inline-flex items-center gap-1 rounded bg-slate-600/30 px-1.5 py-0.5 text-[10px] text-slate-400"><span className="h-1.5 w-1.5 rounded-full bg-slate-500" />Review</span>}
-                  </td>
-                </tr>
-              );
-            })}
-          </tbody>
-        </table>
-      </div>
-      <div className="mt-4 rounded-lg border border-slate-700/60 bg-slate-800/30 p-3">
-        <div className="text-[10px] uppercase tracking-wider text-slate-500 mb-1.5">Results summary</div>
-        <p className="text-xs text-slate-300">
-          Pass: <span className="text-emerald-400 font-medium">{summary.pass}</span>
-          {" · "}
-          Fail: <span className="text-rose-400 font-medium">{summary.fail}</span>
-          {" · "}
-          Review: <span className="text-slate-400 font-medium">{summary.review}</span>
-          {" "}(of {summary.total}). Pass = formula favors the trade; Fail = formula argues against; Review = inconclusive or no data.
-        </p>
-        <div className="mt-3 text-[10px] uppercase tracking-wider text-slate-500 mb-1.5">Suggested next move</div>
-        <p
-          className={clsx(
-            "text-xs leading-relaxed",
-            nextMove.tone === "green" && "text-emerald-300/95",
-            nextMove.tone === "red" && "text-rose-300/95",
-            nextMove.tone === "neutral" && "text-slate-300",
-          )}
-        >
-          {nextMove.text}
-        </p>
-      </div>
-    </div>
-  );
 }

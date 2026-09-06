@@ -48,22 +48,39 @@ def compute_crossovers(
         c = const_map[ticker]
         d50 = dma50_all[ticker].iloc[-1]
         d200 = dma200_all[ticker].iloc[-1]
+        previous_d50 = dma50_all[ticker].iloc[-6] if len(dma50_all) >= 6 else np.nan
+        previous_d200 = dma200_all[ticker].iloc[-6] if len(dma200_all) >= 6 else np.nan
 
-        if pd.isna(d50) or pd.isna(d200) or d200 == 0:
+        if (
+            pd.isna(d50)
+            or pd.isna(d200)
+            or pd.isna(previous_d50)
+            or pd.isna(previous_d200)
+            or d200 == 0
+            or previous_d200 == 0
+        ):
             skipped += 1
             continue
 
         d50_f = float(d50)
         d200_f = float(d200)
         gap_pct = ((d50_f - d200_f) / d200_f) * 100.0
+        previous_gap_pct = ((float(previous_d50) - float(previous_d200)) / float(previous_d200)) * 100.0
+        gap_change_5d = gap_pct - previous_gap_pct
 
         if abs(gap_pct) > threshold_pct:
             continue
 
+        if gap_pct < 0 and gap_change_5d > 0:
+            signal = "near_golden_cross"
+        elif gap_pct > 0 and gap_change_5d < 0:
+            signal = "near_death_cross"
+        else:
+            # Proximity alone is not a crossover signal; the averages must converge.
+            continue
+
         latest_price = float(close_prices[ticker].dropna().iloc[-1])
         latest_date = close_prices[ticker].dropna().index[-1]
-
-        signal = "near_golden_cross" if d50_f <= d200_f else "near_death_cross"
 
         rows.append({
             "ticker": c.ticker,
@@ -74,6 +91,7 @@ def compute_crossovers(
             "dma50": round(d50_f, 2),
             "dma200": round(d200_f, 2),
             "gapPct": round(gap_pct, 4),
+            "gapChange5d": round(gap_change_5d, 4),
             "signal": signal,
         })
 

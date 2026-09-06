@@ -42,6 +42,10 @@ export default function MoversTable(props: {
 
   const pctClass = (v: number) =>
     v > 0 ? "text-emerald-300" : v < 0 ? "text-rose-300" : "text-slate-200";
+  const valuationRow = props.rows.find((row) => row.valuationSource);
+  const valuationNote = valuationRow
+    ? `P/E values are current ${valuationRow.valuationSource} fundamentals, not historical values for the selected price range.`
+    : "P/E values are unavailable when the fundamentals provider has no usable positive ratio.";
 
   const headerCell = (key: SortKey, label: string, alignRight?: boolean) => (
     <button
@@ -131,9 +135,9 @@ export default function MoversTable(props: {
         </table>
       </div>
 
-      {props.footerNote ? (
-        <div className="border-t border-slate-800 px-4 py-3 text-xs text-slate-400">{props.footerNote}</div>
-      ) : null}
+      <div className="border-t border-slate-800 px-4 py-3 text-xs text-slate-400">
+        {[props.footerNote, valuationNote].filter(Boolean).join(" ")}
+      </div>
     </div>
   );
 }

@@ -9,25 +9,14 @@ from __future__ import annotations
 from datetime import date, datetime, timedelta, timezone
 from typing import Any
 
-import pandas as pd
-
-from ..models import Constituent
-from .alpha import alpha_universe_tickers, compute_alpha_candidates
+from .alpha import alpha_universe_tickers
 from .cache import INSTITUTIONAL_SCANNER_CACHE, cache_get, cache_set
 from .institutional_scanner import (
     INSTITUTIONAL_SCANNER_VERSION,
-    MIN_ALPHA_VS_BENCHMARK,
-    MIN_BACKTEST_SAMPLE_SIZE,
-    MIN_BACKTEST_WIN_RATE,
-    MIN_CONFIDENCE_FOR_TAKE,
-    _apply_trade_gate,
-    _compute_confidence,
-    _detect_convexity_alert,
-    _run_simulation_validation,
-    _run_walk_forward_backtest,
+    scan_institutional_grade,
 )
-from .prices import fetch_close_prices
-from .sp500 import SECTOR_ETFS, get_nyse_smid_constituents_cached, normalize_user_ticker
+from .prices import fetch_close_prices, price_history_coverage
+from .sp500 import get_nyse_smid_constituents_cached, normalize_user_ticker
 
 
 def run_nyse_smid_agent(
@@ -105,11 +94,16 @@ def run_nyse_smid_agent(
         constituents_list = all_constituents
 
     # Fetch prices (reuses existing fetch_close_prices from S&P 500 stack)
-    price_cache_key = ("nyse_smid_prices", start_date.isoformat(), end_date.isoformat())
+    price_tickers = alpha_universe_tickers(constituents_list)
+    price_cache_key = (
+        "nyse_smid_prices",
+        tuple(price_tickers),
+        start_date.isoformat(),
+        end_date.isoformat(),
+    )
     close_prices = None if refresh else cache_get(INSTITUTIONAL_SCANNER_CACHE, price_cache_key)
     
     if close_prices is None:
-        price_tickers = alpha_universe_tickers(constituents_list)
         try:
             close_prices = fetch_close_prices(price_tickers, start_date, end_date)
         except Exception as exc:
@@ -118,7 +112,12 @@ def run_nyse_smid_agent(
                 warnings=[str(exc)],
             )
         
-        if not close_prices.empty:
+        coverage = price_history_coverage(
+            close_prices,
+            [constituent.yahooTicker for constituent in constituents_list],
+            min_rows=260,
+        )
+        if not close_prices.empty and coverage["coveragePct"] >= 80.0:
             cache_set(INSTITUTIONAL_SCANNER_CACHE, price_cache_key, close_prices)
 
     if close_prices.empty or "SPY" not in close_prices.columns:
@@ -127,162 +126,52 @@ def run_nyse_smid_agent(
             warnings=["Cannot run institutional scanner without price history."],
         )
 
-    # Run alpha candidates (reuses existing alpha engine)
+    coverage = price_history_coverage(
+        close_prices,
+        [constituent.yahooTicker for constituent in constituents_list],
+        min_rows=260,
+    )
+    if coverage["coveragePct"] < 80.0:
+        return _empty_response(
+            error=(
+                f"Only {coverage['coveragePct']}% of requested NYSE SMID stocks have "
+                "enough history; the partial scan was withheld."
+            ),
+            warnings=warnings,
+            meta=coverage,
+        )
+
     try:
-        alpha_result = compute_alpha_candidates(
+        payload = scan_institutional_grade(
             constituents_list,
             close_prices,
-            limit=limit * 3,  # Get more candidates for institutional gate filtering
+            limit=limit,
             min_score=min_score,
-            sector=None,
-            max_beta=None,
             risk_mode=risk_mode,
             regime_override=regime,
-            enrich_top=0,
-            include_lowest=0,
         )
     except Exception as exc:
         return _empty_response(
-            error="Alpha candidate computation failed.",
-            warnings=[str(exc)],
+            error="Institutional scan failed.",
+            warnings=[*warnings, str(exc)],
+            meta=coverage,
         )
 
-    if not alpha_result.get("candidates"):
-        return {
-            "asOf": datetime.now(timezone.utc).isoformat(),
-            "marketRegime": alpha_result.get("marketRegime", {}),
-            "candidates": [],
-            "convexityAlerts": [],
-            "meta": {
-                **alpha_result.get("meta", {}),
-                "universe": "NYSE SMID ($100M-$2B)",
-                "universeType": "nyse_smid",
-                "status": "no_candidates",
-                "scannerVersion": INSTITUTIONAL_SCANNER_VERSION,
-                "warnings": warnings,
-            },
-        }
-
-    # Apply institutional gate to each candidate
-    spy = close_prices["SPY"].dropna() if "SPY" in close_prices.columns else pd.Series()
-    scanner_candidates: list[dict[str, Any]] = []
-    convexity_alerts: list[dict[str, Any]] = []
-
-    for candidate in alpha_result["candidates"]:
-        ticker = candidate["ticker"]
-        yahoo_ticker = None
-        
-        for c in constituents_list:
-            if c.ticker == ticker:
-                yahoo_ticker = c.yahooTicker
-                break
-        
-        if not yahoo_ticker or yahoo_ticker not in close_prices.columns:
-            continue
-
-        stock = close_prices[yahoo_ticker].dropna()
-        sector_etf = None
-        for c in constituents_list:
-            if c.ticker == ticker:
-                sector_etf = SECTOR_ETFS.get(c.sector, "SPY")
-                break
-        
-        sector_series = (
-            close_prices[sector_etf].dropna()
-            if sector_etf and sector_etf in close_prices.columns
-            else spy
-        )
-
-        # Run institutional gate (reuses existing functions)
-        backtest = _run_walk_forward_backtest(
-            stock,
-            spy,
-            sector_series,
-            risk_mode=risk_mode,
-            regime=regime,
-        )
-
-        simulation = _run_simulation_validation(
-            stock,
-            spy,
-            sector_series,
-            backtest,
-            risk_mode=risk_mode,
-            regime=regime,
-        )
-
-        confidence_data = _compute_confidence(
-            backtest,
-            simulation,
-            candidate["alphaScore"],
-            candidate["riskScore"],
-        )
-
-        gate = _apply_trade_gate(confidence_data, backtest, simulation)
-
-        # Convexity alert (disabled unless real options data)
-        convexity = _detect_convexity_alert(
-            ticker,
-            candidate["currentPrice"],
-            candidate["volatility20d"],
-            candidate["alphaScore"],
-            candidate["expectedReturn20d"],
-        )
-        
-        if convexity:
-            convexity_alerts.append(convexity)
-
-        scanner_candidates.append({
-            **candidate,
-            "backtest": backtest,
-            "simulation": simulation,
-            "confidence": confidence_data,
-            "tradeGate": gate,
-            "convexityAlert": convexity,
-        })
-
-    # Sort by confidence then TAKE decision
-    scanner_candidates.sort(
-        key=lambda x: (x["tradeGate"]["decision"] == "TAKE", x["confidence"]["confidence"]),
-        reverse=True,
-    )
-
-    # Re-rank and limit
-    for idx, candidate in enumerate(scanner_candidates[:limit], start=1):
-        candidate["rank"] = idx
-
-    return {
-        "asOf": datetime.now(timezone.utc).isoformat(),
-        "marketRegime": alpha_result["marketRegime"],
-        "candidates": scanner_candidates[:limit],
-        "convexityAlerts": convexity_alerts,
-        "meta": {
-            **alpha_result["meta"],
-            "universe": "NYSE SMID ($100M-$2B)",
-            "universeType": "nyse_smid",
-            "scannerVersion": INSTITUTIONAL_SCANNER_VERSION,
-            "status": "complete",
-            "backtestHorizon": "20-day walk-forward",
-            "simulationScenarios": ["bull", "base", "bear", "high_vol"],
-            "tradeGate": {
-                "minConfidence": MIN_CONFIDENCE_FOR_TAKE,
-                "minWinRate": MIN_BACKTEST_WIN_RATE,
-                "minSampleSize": MIN_BACKTEST_SAMPLE_SIZE,
-                "minAlphaVsBenchmark": MIN_ALPHA_VS_BENCHMARK,
-            },
-            "convexityAlert": {
-                "minProbability": 10.0,
-                "minReturn": "100x",
-            },
-            "warnings": warnings,
-        },
+    payload["meta"] = {
+        **payload.get("meta", {}),
+        **coverage,
+        "universe": "NYSE SMID ($100M-$2B)",
+        "universeType": "nyse_smid",
+        "warnings": [*payload.get("meta", {}).get("warnings", []), *warnings],
     }
+    return payload
 
 
 def _empty_response(
     *,
     error: str,
     warnings: list[str] | None = None,
+    meta: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
     """Return empty response with error/warnings."""
     return {
@@ -307,5 +196,6 @@ def _empty_response(
             "eligible": 0,
             "computed": 0,
             "returned": 0,
+            **(meta or {}),
         },
     }

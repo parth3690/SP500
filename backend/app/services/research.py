@@ -2,7 +2,7 @@ from __future__ import annotations
 
 import math
 from concurrent.futures import ThreadPoolExecutor
-from datetime import date, timedelta
+from datetime import date, datetime, timedelta, timezone
 from typing import Any, Optional
 
 import numpy as np
@@ -50,11 +50,35 @@ def _history_quote_mismatch(history: pd.DataFrame, quote: Optional[dict[str, Any
     candidates = _price_candidates_from_quote(quote)
     if history.empty or "Close" not in history.columns or not candidates:
         return False
+    quote_timestamp = quote.get("timestamp") if quote else None
+    if quote_timestamp is not None:
+        try:
+            quote_date = datetime.fromtimestamp(int(quote_timestamp), tz=timezone.utc).date()
+            history_date = pd.Timestamp(history["Close"].dropna().index[-1]).date()
+            if quote_date - history_date > timedelta(days=7):
+                return True
+        except (TypeError, ValueError, OSError, IndexError):
+            pass
     close = _positive_number(history["Close"].dropna().iloc[-1])
     if close is None:
         return False
     distance = min(abs(close - candidate) / candidate for candidate in candidates)
     return distance > 0.35
+
+
+def _trim_history_to_end(history: pd.DataFrame, end_date: date) -> pd.DataFrame:
+    """Enforce the requested end date even when a provider returns extra bars."""
+    if history is None or history.empty:
+        return history
+    original_attrs = dict(history.attrs)
+    trimmed = history.copy()
+    index = pd.to_datetime(trimmed.index)
+    if getattr(index, "tz", None) is not None:
+        index = index.tz_localize(None)
+    trimmed.index = index
+    trimmed = trimmed.loc[trimmed.index.normalize() <= pd.Timestamp(end_date)]
+    trimmed.attrs.update(original_attrs)
+    return trimmed
 
 
 def _sanitize_fundamentals(fundamentals: dict[str, Any]) -> dict[str, Any]:
@@ -124,6 +148,9 @@ def fetch_single_ticker_ohlcv(
         if isinstance(result[col], pd.DataFrame):
             result[col] = result[col].iloc[:, 0]
 
+    result = _trim_history_to_end(result, display_end)
+    if result.empty:
+        raise ValueError(f"No data available for {yahoo_ticker} on or before {display_end.isoformat()}")
     result.attrs["source"] = source
     return result
 
@@ -534,18 +561,18 @@ def strategy_ml_alpha(ind: dict[str, Any]) -> dict[str, Any]:
         feature_notes.append("unusual volume spike detected → heightened activity")
 
     reasoning = (
-        f"{signal} — The ML model combines 5 weighted features into a composite score of {ml_score*100:+.1f}%. "
+        f"{signal} — The rule-based model combines 5 weighted features into a composite score of {ml_score*100:+.1f}%. "
         f"Feature breakdown: {'; '.join(feature_notes)}."
     )
 
     return {
-        "name": "Machine Learning Alpha", "icon": "🤖",
-        "description": "AI-driven signal generation using multiple features",
+        "name": "Feature-Weighted Alpha", "icon": "",
+        "description": "Rule-based signal score combining five observable features",
         "signal": signal, "confidence": round(confidence, 1),
         "reasoning": reasoning,
         "metrics": {
-            "ML Score": f"{ml_score * 100:.1f}%",
-            "Feature Count": "5 active",
+            "Feature Score": f"{ml_score * 100:.1f}%",
+            "Features Evaluated": "5",
             "Momentum": f"{momentum * 100:.2f}%",
             "Volume Anomaly": "Detected" if volume_anomaly else "Normal",
         },
@@ -872,6 +899,8 @@ def compute_research(
     sector: str,
     start_date: Optional[date] = None,
     end_date: Optional[date] = None,
+    *,
+    include_live_quote: bool = True,
 ) -> dict[str, Any]:
     """
     Fetch OHLCV data and compute comprehensive technical analysis
@@ -886,19 +915,26 @@ def compute_research(
     fmp_symbol_str = fmp_symbol(yahoo_ticker)
     live_quote: Optional[dict[str, Any]] = None
 
-    # Fetch OHLCV, fundamentals, and live quote in parallel.
+    # Historical ranges must not be overwritten with today's quote.
     with ThreadPoolExecutor(max_workers=2) as pool:
         ohlcv_future = pool.submit(fetch_single_ticker_ohlcv, yahoo_ticker, start_date, end_date)
         info_future = pool.submit(fetch_ticker_info, yahoo_ticker)
-        quote_future = pool.submit(fetch_fmp_quote, fmp_symbol_str)
+        quote_future = pool.submit(fetch_fmp_quote, fmp_symbol_str) if include_live_quote else None
         df = ohlcv_future.result()
         fundamentals = info_future.result()
-        live_quote = quote_future.result()
+        live_quote = quote_future.result() if quote_future is not None else None
+
+    df = _trim_history_to_end(df, end_date)
+    if df.empty:
+        raise ValueError(f"No price history for {yahoo_ticker} on or before {end_date.isoformat()}")
 
     if _history_quote_mismatch(df, live_quote):
         fetch_start = start_date - timedelta(days=250)
         fetch_end = end_date + timedelta(days=1)
-        fallback_df = fetch_fmp_price_history(yahoo_ticker, fetch_start, fetch_end)
+        fallback_df = _trim_history_to_end(
+            fetch_fmp_price_history(yahoo_ticker, fetch_start, fetch_end),
+            end_date,
+        )
         if fallback_df.empty or _history_quote_mismatch(fallback_df, live_quote):
             raise ValueError(
                 f"Live quote and daily price history disagree for {yahoo_ticker}; "
@@ -982,12 +1018,35 @@ def compute_research(
 
     if dma50_val is not None and dma200_val is not None and dma200_val != 0:
         gap_pct = ((dma50_val - dma200_val) / dma200_val) * 100.0
-        if abs(gap_pct) <= 2.0:
-            crossover_signal = "near_golden_cross" if dma50_val < dma200_val else "near_death_cross"
-        elif dma50_val > dma200_val:
+        previous_dma50 = _positive_number(sma50.iloc[-2]) if len(sma50) >= 2 else None
+        previous_dma200 = _positive_number(sma200.iloc[-2]) if len(sma200) >= 2 else None
+        five_day_dma50 = _positive_number(sma50.iloc[-6]) if len(sma50) >= 6 else None
+        five_day_dma200 = _positive_number(sma200.iloc[-6]) if len(sma200) >= 6 else None
+
+        if (
+            previous_dma50 is not None
+            and previous_dma200 is not None
+            and previous_dma50 <= previous_dma200
+            and dma50_val > dma200_val
+        ):
             crossover_signal = "golden_cross"
-        else:
+        elif (
+            previous_dma50 is not None
+            and previous_dma200 is not None
+            and previous_dma50 >= previous_dma200
+            and dma50_val < dma200_val
+        ):
             crossover_signal = "death_cross"
+        elif five_day_dma50 is not None and five_day_dma200 not in (None, 0):
+            previous_gap = ((five_day_dma50 - five_day_dma200) / five_day_dma200) * 100.0
+            if abs(gap_pct) <= 2.0 and gap_pct < 0 and gap_pct > previous_gap:
+                crossover_signal = "near_golden_cross"
+            elif abs(gap_pct) <= 2.0 and gap_pct > 0 and gap_pct < previous_gap:
+                crossover_signal = "near_death_cross"
+            else:
+                crossover_signal = "bullish_alignment" if gap_pct > 0 else "bearish_alignment"
+        else:
+            crossover_signal = "bullish_alignment" if gap_pct > 0 else "bearish_alignment"
 
     # ── Strategies (all receive pre-computed indicators) ──────────────────
     strategies = [
@@ -1061,5 +1120,6 @@ def compute_research(
         "strategies": strategies,
     }
 
-    merge_fmp_live_into_research(out, fmp_symbol_str=fmp_symbol_str, quote=live_quote)
+    if include_live_quote:
+        merge_fmp_live_into_research(out, fmp_symbol_str=fmp_symbol_str, quote=live_quote)
     return out

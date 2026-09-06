@@ -184,7 +184,7 @@ export const SEED_CONDITIONS: MarketCondition[] = [
     name: "Low PE underperforms High PE by 2.5ppt over 6m",
     category: "Valuation",
     threshold: "low − high ≤ −2.5 ppt",
-    source: "Factor data (manual)",
+    source: "Yahoo/FMP ETF proxy (VLUE-IVW)",
     sourceUrl: "https://finance.yahoo.com/quote/VLUE/history/",
     value: null,
     state: "unknown",

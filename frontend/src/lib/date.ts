@@ -10,11 +10,11 @@ export function toISODate(d: Date): string {
   return d.toISOString().slice(0, 10);
 }
 
-/** ISO date string for n days ago (from today). */
+/** Local ISO date string for n days ago (from today). */
 export function daysAgo(n: number): string {
   const d = new Date();
   d.setDate(d.getDate() - n);
-  return toISODate(d);
+  return toLocalISODate(d);
 }
 
 export function addDays(isoDate: string, days: number): string {
@@ -28,4 +28,3 @@ export function addDays(isoDate: string, days: number): string {
 export function startOfYear(isoDate: string): string {
   return isoDate.slice(0, 4) + "-01-01";
 }
-

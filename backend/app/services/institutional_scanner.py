@@ -26,17 +26,37 @@ from .alpha import (
 )
 
 
-INSTITUTIONAL_SCANNER_VERSION = "inst-scan-v1"
+INSTITUTIONAL_SCANNER_VERSION = "inst-scan-v2"
 
 # Trade gate thresholds: only emit TAKE when these are exceeded
 MIN_CONFIDENCE_FOR_TAKE = 75.0
 MIN_BACKTEST_WIN_RATE = 62.0
-MIN_BACKTEST_SAMPLE_SIZE = 20
+MIN_BACKTEST_SAMPLE_SIZE = 12
 MIN_ALPHA_VS_BENCHMARK = 3.0  # alpha return must beat benchmark by at least 3%
 
 # 100x option alert thresholds
 CONVEXITY_ALERT_MIN_PROBABILITY = 10.0  # minimum 10% probability
 CONVEXITY_ALERT_MIN_RETURN = 100.0  # minimum 100x return (10,000%)
+
+
+def _scanner_metadata() -> dict[str, Any]:
+    return {
+        "scannerVersion": INSTITUTIONAL_SCANNER_VERSION,
+        "backtestHorizon": "20-day walk-forward",
+        "backtestSampling": "non-overlapping 20-trading-day windows",
+        "simulationScenarios": ["bull", "base", "bear", "high_vol"],
+        "tradeGate": {
+            "minConfidence": MIN_CONFIDENCE_FOR_TAKE,
+            "minWinRate": MIN_BACKTEST_WIN_RATE,
+            "minSampleSize": MIN_BACKTEST_SAMPLE_SIZE,
+            "minAlphaVsBenchmark": MIN_ALPHA_VS_BENCHMARK,
+        },
+        "convexityAlert": {
+            "enabled": False,
+            "minProbability": CONVEXITY_ALERT_MIN_PROBABILITY,
+            "minReturn": f"{CONVEXITY_ALERT_MIN_RETURN:.0f}x",
+        },
+    }
 
 
 def _run_walk_forward_backtest(
@@ -58,17 +78,22 @@ def _run_walk_forward_backtest(
     sector = sector.dropna()
 
     common = pd.concat([close, spy, sector], axis=1, join="inner").dropna()
+    empty_result = {
+        "winRate": None,
+        "avgReturn": None,
+        "medianReturn": None,
+        "benchmarkAvgReturn": None,
+        "alphaAvgReturn": None,
+        "returnStd": None,
+        "alphaStd": None,
+        "maxDrawdown": None,
+        "sampleSize": 0,
+        "horizonDays": 20,
+        "overlappingSamples": False,
+        "valid": False,
+    }
     if len(common) < 260:
-        return {
-            "winRate": None,
-            "avgReturn": None,
-            "medianReturn": None,
-            "benchmarkAvgReturn": None,
-            "alphaAvgReturn": None,
-            "maxDrawdown": None,
-            "sampleSize": 0,
-            "valid": False,
-        }
+        return empty_result
 
     stock = common.iloc[:, 0]
     market = common.iloc[:, 1]
@@ -80,7 +105,9 @@ def _run_walk_forward_backtest(
     forward_horizon = 20  # 20-day forward returns
 
     # Walk forward: use data up to idx to generate signal, then measure forward return
-    for idx in range(200, len(stock) - forward_horizon - 1, 5):
+    # Use non-overlapping observations so sample size is not inflated by the
+    # same future return window appearing in several adjacent signals.
+    for idx in range(200, len(stock) - forward_horizon, forward_horizon):
         # Compute alpha score at this point using only historical data
         p = float(stock.iloc[idx])
         sma50 = stock.iloc[: idx + 1].rolling(50).mean().iloc[-1]
@@ -131,16 +158,7 @@ def _run_walk_forward_backtest(
                 samples.append((stock_fwd, spy_fwd))
 
     if not samples:
-        return {
-            "winRate": None,
-            "avgReturn": None,
-            "medianReturn": None,
-            "benchmarkAvgReturn": None,
-            "alphaAvgReturn": None,
-            "maxDrawdown": None,
-            "sampleSize": 0,
-            "valid": False,
-        }
+        return empty_result
 
     stock_returns = [s[0] for s in samples]
     spy_returns = [s[1] for s in samples]
@@ -157,8 +175,12 @@ def _run_walk_forward_backtest(
         "medianReturn": round(float(np.median(stock_returns)), 2),
         "benchmarkAvgReturn": round(float(np.mean(spy_returns)), 2),
         "alphaAvgReturn": round(float(np.mean(alpha_returns)), 2),
+        "returnStd": round(float(np.std(stock_returns, ddof=1)), 2) if len(samples) > 1 else 0.0,
+        "alphaStd": round(float(np.std(alpha_returns, ddof=1)), 2) if len(samples) > 1 else 0.0,
         "maxDrawdown": round(float(drawdown_pct), 2),
         "sampleSize": len(samples),
+        "horizonDays": forward_horizon,
+        "overlappingSamples": False,
         "valid": True,
     }
 
@@ -189,13 +211,15 @@ def _run_simulation_validation(
             "allScenariosSurvive": False,
         }
 
-    # Extract backtest distribution (these are realized returns from walk-forward)
-    avg_return = backtest_results["avgReturn"] or 0.0
+    # Stress the measured benchmark-relative edge, not absolute stock return.
     alpha_vs_bench = backtest_results["alphaAvgReturn"] or 0.0
-    
-    # Use realized volatility if available, else use a conservative estimate
-    # (In practice, we'd compute from the backtest samples; here we use avg_return as proxy)
-    return_std = max(abs(avg_return) * 0.8, 3.0)  # Conservative estimate
+    alpha_std_raw = backtest_results.get("alphaStd")
+    try:
+        alpha_std = float(alpha_std_raw)
+    except (TypeError, ValueError):
+        alpha_std = float("nan")
+    if not math.isfinite(alpha_std) or alpha_std <= 0:
+        alpha_std = max(abs(alpha_vs_bench) * 0.8, 3.0)
     
     # Transaction costs: 20 bps round-trip + 5 bps slippage = 25 bps total
     total_costs = 0.25
@@ -228,8 +252,8 @@ def _run_simulation_validation(
 
     for scenario_name, adjustments in scenarios.items():
         # Stress the measured edge
-        stressed_mean = avg_return * adjustments["drift_adjustment"]
-        stressed_std = return_std * adjustments["vol_multiplier"]
+        stressed_mean = alpha_vs_bench * adjustments["drift_adjustment"]
+        stressed_std = alpha_std * adjustments["vol_multiplier"]
         
         # Simulate returns under this scenario
         sim_returns = rng.normal(stressed_mean, stressed_std, num_simulations)
@@ -264,16 +288,9 @@ def _run_simulation_validation(
             "survives": survives,
         }
 
-    # TAKE gate: base case must survive (positive alpha after costs)
-    # Stress scenarios can fail without blocking TAKE (they're just risk checks)
-    base_survives = results["base"]["survives"]
-    no_catastrophic_failure = all(
-        r["survives"] for name, r in results.items() if name in ("bear", "high_vol")
-    )
-
     return {
         "scenarios": results,
-        "allScenariosSurvive": base_survives and no_catastrophic_failure,
+        "allScenariosSurvive": all(result["survives"] for result in results.values()),
     }
 
 
@@ -284,8 +301,8 @@ def _compute_confidence(
     risk_score: float,
 ) -> dict[str, Any]:
     """
-    Compute calibrated confidence estimate from backtest and simulation results.
-    Returns confidence, sample size, and trustworthiness assessment.
+    Compute an evidence score from backtest and stress-test results.
+    This is a ranking heuristic, not a statistically calibrated probability.
     """
     if not backtest["valid"]:
         return {
@@ -299,29 +316,36 @@ def _compute_confidence(
     win_rate = backtest["winRate"]
     alpha_vs_bench = backtest["alphaAvgReturn"]
 
-    # Base confidence from backtest
+    # Shrink small-sample win rates toward 50%, then combine distinct evidence
+    # rather than multiplying the entire score by risk (which made TAKE unreachable).
+    sample_weight = min(sample_size / 30.0, 1.0)
+    adjusted_win_rate = 50.0 + (win_rate - 50.0) * sample_weight
     base_confidence = (
-        win_rate * 0.50 + _clamp(alpha_vs_bench * 5.0, 0, 50) + alpha_score * 0.30
+        adjusted_win_rate * 0.45
+        + alpha_score * 0.25
+        + risk_score * 0.20
+        + _clamp(alpha_vs_bench * 2.0, -10.0, 10.0)
     )
 
     # Penalize low sample size
     if sample_size < MIN_BACKTEST_SAMPLE_SIZE:
-        penalty = (MIN_BACKTEST_SAMPLE_SIZE - sample_size) / MIN_BACKTEST_SAMPLE_SIZE * 30
+        penalty = (MIN_BACKTEST_SAMPLE_SIZE - sample_size) / MIN_BACKTEST_SAMPLE_SIZE * 20
         base_confidence -= penalty
 
     # Penalize if simulation scenarios don't all survive
     if not simulation["allScenariosSurvive"]:
         base_confidence *= 0.70
 
-    # Penalize low risk score
-    base_confidence = base_confidence * (risk_score / 100.0)
-
     confidence = _clamp(base_confidence, 0.0, 100.0)
 
     # Trustworthiness check
-    trustworthy = sample_size >= MIN_BACKTEST_SAMPLE_SIZE and win_rate >= 55.0
+    trustworthy = (
+        sample_size >= MIN_BACKTEST_SAMPLE_SIZE
+        and win_rate >= 55.0
+        and alpha_vs_bench > 0
+    )
 
-    reason = "Confidence calibrated from backtest, simulation, and risk score."
+    reason = "Evidence score combines non-overlapping backtests, stress tests, alpha, and risk."
     if sample_size < MIN_BACKTEST_SAMPLE_SIZE:
         reason = f"Low sample size ({sample_size}); confidence is less reliable."
     elif not simulation["allScenariosSurvive"]:
@@ -438,7 +462,7 @@ def scan_institutional_grade(
     Institutional-grade S&P 500 trade scanner.
     
     Scans current data, runs walk-forward backtests, validates under simulation,
-    computes calibrated confidence, applies hard trade gate, and detects
+    computes an evidence score, applies a hard trade gate, and detects
     high-convexity option opportunities.
     
     Returns a ranked book of candidates with TAKE/PASS decisions.
@@ -466,7 +490,7 @@ def scan_institutional_grade(
             "meta": {
                 **alpha_result["meta"],
                 "status": "no_candidates",
-                "scannerVersion": INSTITUTIONAL_SCANNER_VERSION,
+                **_scanner_metadata(),
             },
         }
 
@@ -570,19 +594,7 @@ def scan_institutional_grade(
         "convexityAlerts": convexity_alerts,
         "meta": {
             **alpha_result["meta"],
-            "scannerVersion": INSTITUTIONAL_SCANNER_VERSION,
             "status": "complete",
-            "backtestHorizon": "20-day walk-forward",
-            "simulationScenarios": ["bull", "base", "bear", "high_vol"],
-            "tradeGate": {
-                "minConfidence": MIN_CONFIDENCE_FOR_TAKE,
-                "minWinRate": MIN_BACKTEST_WIN_RATE,
-                "minSampleSize": MIN_BACKTEST_SAMPLE_SIZE,
-                "minAlphaVsBenchmark": MIN_ALPHA_VS_BENCHMARK,
-            },
-            "convexityAlert": {
-                "minProbability": CONVEXITY_ALERT_MIN_PROBABILITY,
-                "minReturn": f"{CONVEXITY_ALERT_MIN_RETURN:.0f}x",
-            },
+            **_scanner_metadata(),
         },
     }

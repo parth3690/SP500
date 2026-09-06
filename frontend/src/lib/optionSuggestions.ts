@@ -43,7 +43,7 @@ function withOptionRules<T extends OptionSuggestion>(
     ivGate: optionCategory === "LEAPS" ? "not_applicable" : ivGate(ivProxy),
     rules: [
       "Use about 30 DTE for short-premium theta edge.",
-      "Only sell option premium when IV or IV proxy is 50+.",
+      "Historical volatility is only a screen; confirm live contract IV is 50+ before selling premium.",
     ],
   };
 }
@@ -75,7 +75,7 @@ export function getOptionSuggestion(
         strategy: "Sell cash-secured puts or bull put spread",
         strikeSuggestion: `Short put 5–10% OTM (≈ $${formatStrike(currentPrice, 0.90)}–$${formatStrike(currentPrice, 0.95)})`,
         expirySuggestion: "30 DTE short-premium window",
-        rationale: `IV proxy is ${ivProxy?.toFixed(1)}%, above the 50+ gate. Premium is rich enough to favor 30 DTE put-selling/bull-put-spread structures instead of buying expensive calls.`,
+        rationale: `Historical-volatility proxy is ${ivProxy?.toFixed(1)}%, above the 50+ screen. Treat this as a 30 DTE candidate only; confirm live IV, spread width, and open interest before selling premium.`,
         strikeMultiplier: 0.95,
       }, ivProxy, "Premium 30D", PREMIUM_SELL_DTE);
     }
@@ -114,7 +114,7 @@ export function getOptionSuggestion(
       strategy: "Sell covered calls or bear call spread",
       strikeSuggestion: `Short call 5–10% OTM (≈ $${formatStrike(currentPrice, 1.05)}–$${formatStrike(currentPrice, 1.10)})`,
       expirySuggestion: "30 DTE short-premium window",
-      rationale: `IV proxy is ${ivProxy?.toFixed(1)}%, above the 50+ gate. Premium is rich enough to sell 30 DTE calls/call spreads for time-decay edge.`,
+      rationale: `Historical-volatility proxy is ${ivProxy?.toFixed(1)}%, above the 50+ screen. Confirm live IV, spread width, and open interest before selling 30 DTE calls or call spreads.`,
       strikeMultiplier: 1.05,
     }, ivProxy, "Premium 30D", PREMIUM_SELL_DTE);
   }
@@ -275,7 +275,7 @@ export function getFactorBasedSuggestion(inputs: FactorInputs): FactorBasedSugge
         strategy: "Sell cash-secured puts or bull put spread",
         strikeSuggestion: strike,
         expirySuggestion: "30 DTE short-premium window",
-        rationale: `Factor-based: ${factors.join(", ")}. IV proxy is ${inputs.ivProxy?.toFixed(1)}%, so premium is rich enough for 30 DTE put-selling or bull-put-spread structures.`,
+        rationale: `Factor-based: ${factors.join(", ")}. Historical-volatility proxy is ${inputs.ivProxy?.toFixed(1)}%; confirm live IV and contract liquidity before a 30 DTE put-selling or bull-put-spread trade.`,
         strikeMultiplier: 0.95,
         factorsUsed: [...factors, "options:premium_30d", "iv_proxy:50_plus"],
       }, inputs.ivProxy, "Premium 30D", PREMIUM_SELL_DTE);
@@ -298,7 +298,7 @@ export function getFactorBasedSuggestion(inputs: FactorInputs): FactorBasedSugge
         strategy: "Bear call credit spread",
         strikeSuggestion: strike,
         expirySuggestion: "30 DTE short-premium window",
-        rationale: `Factor-based: ${factors.join(", ")}. IV proxy is ${inputs.ivProxy?.toFixed(1)}%, so premium is rich enough for a 30 DTE call-credit-spread setup.`,
+        rationale: `Factor-based: ${factors.join(", ")}. Historical-volatility proxy is ${inputs.ivProxy?.toFixed(1)}%; confirm live IV and contract liquidity before a 30 DTE call-credit-spread trade.`,
         strikeMultiplier: 1.05,
         factorsUsed: [...factors, "options:premium_30d", "iv_proxy:50_plus"],
       }, inputs.ivProxy, "Premium 30D", PREMIUM_SELL_DTE);

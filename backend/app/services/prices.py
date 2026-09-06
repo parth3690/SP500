@@ -3,10 +3,19 @@ from __future__ import annotations
 import os
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from datetime import date, timedelta
+import multiprocessing as mp
+from threading import Lock
 from typing import Any, Iterator
 
 import httpx
+import numpy as np
 import pandas as pd
+
+
+# yfinance uses shared module state while assembling multi-symbol downloads.
+# Serializing this boundary prevents concurrent API requests from corrupting
+# one another's ticker results while still allowing FMP fallbacks in parallel.
+_YAHOO_DOWNLOAD_LOCK = Lock()
 
 
 def _chunks(items: list[str], size: int) -> Iterator[list[str]]:
@@ -37,24 +46,75 @@ def _extract_close_prices(download_df: pd.DataFrame, tickers: list[str]) -> pd.D
     return download_df[["Close"]].rename(columns={"Close": ticker})
 
 
-def _download_chunk(chunk: list[str], start_iso: str, end_iso: str) -> pd.DataFrame:
-    """Download a single chunk — designed to run in a thread."""
+def _yahoo_download_worker(
+    connection: Any,
+    chunk: list[str],
+    start_iso: str,
+    end_iso: str,
+    request_timeout: float,
+    thread_count: int,
+) -> None:
+    """Run yfinance in an isolated process so a stalled batch can be stopped."""
     import yfinance as yf
 
     try:
-        df = yf.download(
+        frame = yf.download(
             tickers=chunk,
             start=start_iso,
             end=end_iso,
             interval="1d",
             group_by="ticker",
             auto_adjust=False,
-            threads=True,
+            threads=thread_count,
             progress=False,
+            timeout=request_timeout,
         )
-    except Exception:
+        connection.send(("ok", frame))
+    except BaseException as exc:
+        try:
+            connection.send(("error", repr(exc)))
+        except (BrokenPipeError, EOFError, OSError):
+            pass
+    finally:
+        connection.close()
+
+
+def _download_raw_chunk(chunk: list[str], start_iso: str, end_iso: str) -> pd.DataFrame:
+    """Download one bounded Yahoo batch without overlapping yfinance calls."""
+    request_timeout = max(3.0, float(os.getenv("YAHOO_REQUEST_TIMEOUT_SECONDS", "12")))
+    batch_timeout = max(request_timeout, float(os.getenv("YAHOO_BATCH_TIMEOUT_SECONDS", "45")))
+    thread_count = max(1, min(16, int(os.getenv("YAHOO_DOWNLOAD_THREADS", "8"))))
+    context = mp.get_context("spawn")
+    receive_connection, send_connection = context.Pipe(duplex=False)
+    process = context.Process(
+        target=_yahoo_download_worker,
+        args=(send_connection, chunk, start_iso, end_iso, request_timeout, thread_count),
+        daemon=True,
+    )
+    status: str | None = None
+    payload: Any = None
+
+    with _YAHOO_DOWNLOAD_LOCK:
+        try:
+            process.start()
+            send_connection.close()
+            if receive_connection.poll(batch_timeout):
+                status, payload = receive_connection.recv()
+        except (EOFError, OSError, TypeError, ValueError):
+            status = None
+        finally:
+            if process.is_alive():
+                process.terminate()
+            process.join(timeout=2.0)
+            receive_connection.close()
+
+    if status != "ok" or not isinstance(payload, pd.DataFrame):
         return pd.DataFrame()
-    return _extract_close_prices(df, chunk)
+    return payload
+
+
+def _download_chunk(chunk: list[str], start_iso: str, end_iso: str) -> pd.DataFrame:
+    return _extract_close_prices(_download_raw_chunk(chunk, start_iso, end_iso), chunk)
 
 
 def fetch_fmp_price_history(symbol: str, start: date, end: date) -> pd.DataFrame:
@@ -102,6 +162,8 @@ def fetch_fmp_price_history(symbol: str, start: date, end: date) -> pd.DataFrame
     frame = frame.dropna(subset=["Date", "Close"]).set_index("Date").sort_index()
     for column in ("Open", "High", "Low", "Close", "Volume"):
         frame[column] = pd.to_numeric(frame[column], errors="coerce")
+    frame = frame.loc[frame.index.normalize() <= pd.Timestamp(end)]
+    frame = frame.loc[frame["Close"].notna() & np.isfinite(frame["Close"]) & (frame["Close"] > 0)]
     frame.attrs["source"] = "Financial Modeling Prep"
     return frame
 
@@ -111,6 +173,59 @@ def _fetch_fmp_close_frame(symbol: str, start: date, end: date) -> pd.DataFrame:
     if history.empty:
         return pd.DataFrame()
     return history[["Close"]].rename(columns={"Close": symbol})
+
+
+def _normalize_close_frame(frame: pd.DataFrame, end: date) -> pd.DataFrame:
+    """Return finite, positive closes no later than the requested end date."""
+    if frame is None or frame.empty:
+        return pd.DataFrame()
+
+    attrs = dict(frame.attrs)
+    out = frame.copy()
+    index = pd.to_datetime(out.index, errors="coerce")
+    valid_index = ~index.isna()
+    out = out.loc[valid_index]
+    index = index[valid_index]
+    if getattr(index, "tz", None) is not None:
+        index = index.tz_localize(None)
+    out.index = index
+    out = out.loc[~out.index.duplicated(keep="last")].sort_index()
+    out = out.loc[out.index.normalize() <= pd.Timestamp(end)]
+    out = out.apply(pd.to_numeric, errors="coerce")
+    out = out.where(np.isfinite(out) & (out > 0))
+    out = out.dropna(axis=1, how="all")
+    out = out.dropna(axis=0, how="all")
+    out.attrs.update(attrs)
+    if not out.empty:
+        out.attrs["priceAsOf"] = out.index[-1].date().isoformat()
+    return out
+
+
+def price_history_coverage(
+    close_prices: pd.DataFrame,
+    tickers: list[str],
+    *,
+    min_rows: int = 2,
+) -> dict[str, Any]:
+    """Describe usable history coverage using valid, positive observations only."""
+    requested = list(dict.fromkeys(tickers))
+    columns = set(getattr(close_prices, "columns", []))
+    available: list[str] = []
+    for ticker in requested:
+        if ticker not in columns:
+            continue
+        values = pd.to_numeric(close_prices[ticker], errors="coerce")
+        usable = values.where(np.isfinite(values) & (values > 0)).dropna()
+        if len(usable) >= min_rows:
+            available.append(ticker)
+    missing = [ticker for ticker in requested if ticker not in available]
+    return {
+        "requested": len(requested),
+        "available": len(available),
+        "coveragePct": round(len(available) / len(requested) * 100, 1) if requested else 0.0,
+        "missingTickers": missing,
+        "priceAsOf": close_prices.attrs.get("priceAsOf") if close_prices is not None else None,
+    }
 
 
 def fetch_close_prices(
@@ -123,7 +238,8 @@ def fetch_close_prices(
     """
     Fetch daily close prices for many tickers via yfinance.
 
-    Chunks are downloaded in parallel threads for maximum throughput.
+    Yahoo chunks are deliberately sequential because yfinance shares internal
+    state across downloads. Secondary-provider fallbacks remain parallel.
     """
     if not yahoo_tickers:
         return pd.DataFrame()
@@ -138,17 +254,10 @@ def fetch_close_prices(
     chunks = list(_chunks(unique, chunk_size))
 
     frames: list[pd.DataFrame] = []
-    if len(chunks) == 1:
-        result = _download_chunk(chunks[0], start_iso, end_iso)
+    for chunk in chunks:
+        result = _download_chunk(chunk, start_iso, end_iso)
         if not result.empty:
             frames.append(result)
-    else:
-        with ThreadPoolExecutor(max_workers=min(2, len(chunks))) as pool:
-            futures = {pool.submit(_download_chunk, c, start_iso, end_iso): c for c in chunks}
-            for future in as_completed(futures):
-                close = future.result()
-                if not close.empty:
-                    frames.append(close)
 
     out = pd.concat(frames, axis=1) if frames else pd.DataFrame()
     if not out.empty:
@@ -156,26 +265,29 @@ def fetch_close_prices(
         out = out.dropna(axis=1, how="all")
     available = set(str(column).upper() for column in out.columns)
     missing = [symbol for symbol in unique if symbol not in available]
+    fallback_max = int(os.getenv("FMP_PRICE_FALLBACK_MAX_TICKERS", "100"))
+    can_use_fmp_fallback = (
+        bool(missing)
+        and len(missing) <= fallback_max
+        and bool(os.getenv("FMP_API_KEY", "").strip())
+    )
 
     # Broad Yahoo requests can return a partial frame without raising. Retry only
-    # the gaps in small batches before asking the secondary provider.
+    # the gaps in small batches when no bounded secondary-provider fill is
+    # available. Repeating a throttled Yahoo request first only delays a usable
+    # high-coverage response.
     retry_size = max(0, int(os.getenv("YAHOO_RETRY_CHUNK_SIZE", "25")))
     retry_passes = max(0, int(os.getenv("YAHOO_RETRY_PASSES", "2")))
     for _ in range(retry_passes):
-        if not missing or retry_size <= 0:
+        if not missing or retry_size <= 0 or can_use_fmp_fallback:
             break
         missing_before = len(missing)
         retry_chunks = list(_chunks(missing, retry_size))
         retry_frames: list[pd.DataFrame] = []
-        with ThreadPoolExecutor(max_workers=min(2, len(retry_chunks))) as pool:
-            futures = {
-                pool.submit(_download_chunk, chunk, start_iso, end_iso): chunk
-                for chunk in retry_chunks
-            }
-            for future in as_completed(futures):
-                frame = future.result()
-                if not frame.empty:
-                    retry_frames.append(frame)
+        for chunk in retry_chunks:
+            frame = _download_chunk(chunk, start_iso, end_iso)
+            if not frame.empty:
+                retry_frames.append(frame)
         if not retry_frames:
             break
         out = pd.concat([out, *retry_frames], axis=1)
@@ -185,7 +297,6 @@ def fetch_close_prices(
         if len(missing) >= missing_before:
             break
 
-    fallback_max = int(os.getenv("FMP_PRICE_FALLBACK_MAX_TICKERS", "100"))
     if missing and len(missing) <= fallback_max and os.getenv("FMP_API_KEY", "").strip():
         fallback_frames: list[pd.DataFrame] = []
         with ThreadPoolExecutor(max_workers=min(6, len(missing))) as pool:
@@ -200,6 +311,7 @@ def fetch_close_prices(
         if fallback_frames:
             out = pd.concat([out, *fallback_frames], axis=1)
 
+    out = _normalize_close_frame(out, end)
     if out.empty:
         return pd.DataFrame()
     out = out.loc[:, ~out.columns.duplicated()].sort_index()
@@ -212,4 +324,5 @@ def fetch_close_prices(
     out.attrs["availableTickers"] = len(available)
     out.attrs["coveragePct"] = round(len(available) / len(unique) * 100, 1)
     out.attrs["missingTickers"] = [symbol for symbol in unique if symbol not in available]
+    out.attrs["requestedEnd"] = end.isoformat()
     return out

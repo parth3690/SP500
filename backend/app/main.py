@@ -1,10 +1,12 @@
 from __future__ import annotations
 
 import asyncio
+from copy import deepcopy
 from datetime import date, datetime, timedelta, timezone
 import os
 from pathlib import Path
 from threading import Lock
+from time import monotonic
 from typing import Any, Optional
 
 from dotenv import load_dotenv
@@ -17,6 +19,8 @@ from fastapi.middleware.cors import CORSMiddleware
 from fastapi.middleware.gzip import GZipMiddleware
 from fastapi.responses import PlainTextResponse, Response
 from starlette.concurrency import run_in_threadpool
+
+from .evidence_api import router as evidence_router
 
 from .models import (
     Constituent, MoversResponse, MoverRow, SectorSummaryRow,
@@ -43,6 +47,7 @@ from .services.movers import compute_movers
 from .services.crossovers import compute_crossovers
 from .services.move_finder import find_runner_moves
 from .services.research import compute_research
+from .services.fmp import fetch_fmp_quote, fmp_symbol, merge_fmp_live_into_research
 from .services.rsi_scan import (
     compute_rsi_scan,
     compute_rsi_scan_overbought,
@@ -50,7 +55,7 @@ from .services.rsi_scan import (
     compute_rsi_scan_daily_overbought,
 )
 from .services.weekly_ma_scan import compute_weekly_ma_watch
-from .services.prices import fetch_close_prices
+from .services.prices import fetch_close_prices, price_history_coverage
 from .services.valuations import attach_pe_metrics, fetch_pe_metrics
 from .services.sp500 import (
     get_sp500_constituents_cached,
@@ -68,6 +73,8 @@ DEFAULT_RANGE_DAYS = int(os.getenv("DEFAULT_RANGE_DAYS", "30"))
 MAX_RANGE_DAYS = int(os.getenv("MAX_RANGE_DAYS", "366"))
 PRELOAD_DASHBOARD = os.getenv("PRELOAD_DASHBOARD", "false").strip().lower() in ("1", "true", "yes")
 _PRICE_FETCH_LOCK = Lock()
+_PRICE_REFRESH_DEDUP_SECONDS = 15.0
+_LAST_PRICE_REFRESH_AT: Optional[float] = None
 
 
 def _parse_origins() -> list[str]:
@@ -78,6 +85,7 @@ def _parse_origins() -> list[str]:
 
 
 app = FastAPI(title="S&P 500 Monthly Movers Analyzer API", version="0.1.0")
+app.include_router(evidence_router)
 
 origins = _parse_origins()
 app.add_middleware(GZipMiddleware, minimum_size=500)
@@ -104,6 +112,8 @@ def _get_shared_price_data(
     Fetch (or reuse cached) close prices for all S&P 500 tickers.
     This avoids redundant Yahoo Finance downloads across endpoints.
     """
+    global _LAST_PRICE_REFRESH_AT
+
     start_iso = start.isoformat()
     end_iso = end.isoformat()
     if not refresh:
@@ -112,7 +122,12 @@ def _get_shared_price_data(
             return cached
 
     with _PRICE_FETCH_LOCK:
-        if not refresh:
+        recently_refreshed = (
+            refresh
+            and _LAST_PRICE_REFRESH_AT is not None
+            and monotonic() - _LAST_PRICE_REFRESH_AT <= _PRICE_REFRESH_DEDUP_SECONDS
+        )
+        if not refresh or recently_refreshed:
             cached = price_cache_get(start_iso, end_iso)
             if cached is not None:
                 return cached
@@ -120,25 +135,14 @@ def _get_shared_price_data(
         coverage = _price_coverage(prices, yahoo_tickers, min_rows=2)
         if coverage["coveragePct"] >= 90.0:
             price_cache_set(start_iso, end_iso, prices)
+            if refresh:
+                _LAST_PRICE_REFRESH_AT = monotonic()
         return prices
 
 
 def _price_coverage(close_prices: Any, tickers: list[str], *, min_rows: int = 2) -> dict[str, Any]:
     """Describe usable price coverage without treating all-NaN columns as loaded."""
-    requested = list(dict.fromkeys(tickers))
-    columns = set(getattr(close_prices, "columns", []))
-    available = [
-        ticker
-        for ticker in requested
-        if ticker in columns and len(close_prices[ticker].dropna()) >= min_rows
-    ]
-    missing = [ticker for ticker in requested if ticker not in available]
-    return {
-        "requested": len(requested),
-        "available": len(available),
-        "coveragePct": round(len(available) / len(requested) * 100, 1) if requested else 0.0,
-        "missingTickers": missing,
-    }
+    return price_history_coverage(close_prices, tickers, min_rows=min_rows)
 
 
 def _require_price_coverage(
@@ -292,6 +296,8 @@ def _resolve_dates(start: Optional[date], end: Optional[date]) -> tuple[date, da
     start_date = start or (end_date - timedelta(days=DEFAULT_RANGE_DAYS))
     if start_date > end_date:
         raise HTTPException(status_code=400, detail="start must be on/before end")
+    if end_date > date.today():
+        raise HTTPException(status_code=400, detail="end cannot be in the future")
     if (end_date - start_date).days > MAX_RANGE_DAYS:
         raise HTTPException(status_code=400, detail=f"date range exceeds {MAX_RANGE_DAYS} days")
     return start_date, end_date
@@ -417,7 +423,7 @@ async def crossovers(
 ) -> CrossoversResponse:
     """
     Returns stocks where the 50-DMA and 200-DMA are within `threshold`%
-    of each other, signalling a potential golden cross or death cross.
+    and the gap has converged over the last five sessions.
     """
     cache_key = f"crossovers_{threshold}"
 
@@ -689,6 +695,8 @@ async def research(
 
     if start_date > end_date:
         raise HTTPException(status_code=400, detail="start must be on or before end")
+    if end_date > date.today():
+        raise HTTPException(status_code=400, detail="end cannot be in the future")
     if (end_date - start_date).days > 3650:
         raise HTTPException(status_code=400, detail="date range cannot exceed 10 years")
     if (end_date - start_date).days < 30:
@@ -696,9 +704,21 @@ async def research(
 
     cache_key = f"research_{ticker_upper}_{start_date.isoformat()}_{end_date.isoformat()}"
 
+    include_live_quote = end_date == date.today()
     cached = None if refresh else cache_get(RESEARCH_CACHE, cache_key)
     if cached is not None and not _research_payload_has_price_mismatch(cached):
-        return cached
+        if not include_live_quote:
+            return cached
+        result = deepcopy(cached)
+        fresh_quote = await run_in_threadpool(fetch_fmp_quote, fmp_symbol(ticker_upper))
+        if fresh_quote:
+            merge_fmp_live_into_research(
+                result,
+                fmp_symbol_str=fmp_symbol(ticker_upper),
+                quote=fresh_quote,
+            )
+            cache_set(RESEARCH_CACHE, cache_key, result)
+        return result
 
     # Look up constituent for company name / sector
     constituents_list = await run_in_threadpool(get_sp500_constituents_cached, refresh=False)
@@ -718,6 +738,7 @@ async def research(
         result = await run_in_threadpool(
             compute_research, yahoo_ticker, company_name, sector,
             start_date=start_date, end_date=end_date,
+            include_live_quote=include_live_quote,
         )
     except ValueError as e:
         raise HTTPException(status_code=404, detail=str(e))
@@ -831,7 +852,7 @@ async def alpha_candidates(
     max_beta: Optional[float] = Query(None, ge=0.1, le=5.0, alias="maxBeta"),
     risk_mode: str = Query("balanced", pattern="^(balanced|aggressive|defensive)$", alias="riskMode"),
     regime: str = Query("auto", pattern="^(auto|risk_on|neutral|risk_off)$"),
-    enrich_top: int = Query(20, ge=0, le=50, alias="enrichTop"),
+    enrich_top: int = Query(8, ge=0, le=50, alias="enrichTop"),
     refresh: bool = Query(False),
 ) -> AlphaCandidatesResponse:
     """Rank S&P 500 candidates by lightweight alpha score, relative strength, risk, regime fit, and signal backtests."""
@@ -998,9 +1019,9 @@ async def institutional_scanner(
     - sp500: S&P 500 stocks (default)
     - nyse_smid: NYSE-listed common stocks with $100M-$2B market cap
     
-    Runs walk-forward backtests, validates under simulation scenarios,
-    computes calibrated confidence estimates, applies hard trade gate (TAKE/PASS),
-    and detects high-convexity option opportunities (when data available).
+    Runs non-overlapping walk-forward backtests, stress-tests measured alpha,
+    computes an evidence score, and applies a hard trade gate (TAKE/PASS).
+    Contract-level options alerts remain disabled until a live chain is configured.
     """
     from .services.sp500 import get_nyse_smid_constituents_cached
     

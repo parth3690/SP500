@@ -1,82 +1,265 @@
-# S&P 500 Analyzer
+# S&P 500 Alpha Analyzer
 
-Full-stack web app for S&P 500 analysis featuring real-time market data, technical indicators, quantitative trading strategies, and deep research tools.
+A local full-stack market research app for finding, ranking, and reviewing equity alpha candidates. The app combines S&P 500 dashboards, alpha scoring, institutional-style trade gates, market condition signals, ticker-level research, option idea helpers, and forward-performance journaling.
 
-## Features
+This project is a research and decision-support tool. It is not financial advice, a broker, or an execution system.
 
-- **Dashboard**
-  - Top gainers/losers with filtering, search, sorting, trailing/forward P/E, CSV export, charts, and a full heatmap
-  - LEAPS radar: weekly/daily oversold & overbought lists with compact option suggestions for each ticker
-- **Institutional-Grade Scanner** 🆕
-  - Walk-forward backtests with no lookahead bias (20-day forward returns)
-  - Simulation validation under bull, base, bear, and high-volatility scenarios with transaction costs
-  - Calibrated confidence estimates from backtest performance and simulation survival
-  - Hard trade gate: only TAKE when confidence ≥ 75%, win rate ≥ 62%, sample ≥ 20, alpha ≥ 3% vs benchmark
-  - Rooftop alert for high-convexity option opportunities (10%+ probability of 100x return)
-  - TAKE/PASS decision framework that rejects trades a skeptical desk wouldn't size
-- **Alpha Candidates**
-  - Unified ranked alpha score across momentum, relative strength, trend, risk, factor exposure, and market regime
-  - Lightweight signal backtests, SPY/sector relative strength, risk controls, catalyst/revision proxies, and a local watchlist journal
-  - Multiple custom watchlists with up to 100 tickers each, scanned through the same alpha-candidate view
-- **Golden/Death Cross Detection**
-  - Highlights stocks where the 50-DMA and 200-DMA are converging or crossing, with a dedicated crossovers table
-- **Deep Research Page (any ticker, not just S&P 500)**
-  - Interactive candlestick charts (Plotly.js) with Bollinger Bands, Fibonacci retracements
-  - Moving Averages (50-DMA, 200-DMA), RSI, MACD and crossover status
-  - Editable date range (1M / 3M / 6M / 1Y / 2Y / 5Y presets or custom)
-  - 9 Quantitative Trading Strategies with BUY/SELL/NEUTRAL signals and plain-English reasoning
-  - Fundamental data (P/E ratios, market cap, beta, 52-week range)
-  - **Option suggestion card (RSI-based or factor-based)** – strategy, strike, expiry and rationale you can backtest
-  - **LEAPS suggestion card** – long-dated (12–18 month) call/put ideas using RSI when available, otherwise factor-based
-  - **Quantitative Stock Screening (6-formula checklist)** – Bayes, GBM, Itô, Black‑Scholes, Markowitz, Monte Carlo with pass/fail/review and a suggested next move
+## Evidence Workspace
+
+The default screen is now **Today**, backed by stored data and an immutable shadow journal.
+This is the first implementation of the rebuild, not a validated trading system. The new workspace
+shows **NO TRADE** while membership, calibration and model-promotion evidence are incomplete.
+
+| Page | Current behavior |
+| --- | --- |
+| Today | Stored baseline observations ranked by 12-1 momentum, raw close, feature values, data timestamp and lineage. |
+| Data Health | Refresh current S&P 500 or up to 100 custom stocks; inspect completeness, gaps, invalid bars, stale data and command history. |
+| Model Health | Forward results by 1/5/10/21/63 sessions; run 25 baseline/horizon diagnostics with explicit costs; inspect and export immutable reports. |
+| Portfolio & Journal | Server-side shadow observations, planned entry/maturity, realized net excess versus SPY, thesis notes and forecast lineage. No broker positions. |
+| Research | Existing ticker charts and fundamentals plus an evidence/NO TRADE section. The six-formula pass/fail checklist was removed. |
+
+Data uses append-only SQLite price revisions, pinned snapshots, forecast/outcome records, experiment
+parameters and graph edges. New read endpoints make no upstream market-data calls. A refresh runs
+in a background job, scores matured observations, and records new eligible shadow hypotheses.
+No nightly schedule or model retraining has been enabled. Missing prices never become zero returns.
+
+Diagnostics are fixed-rule, non-overlapping, next-open-to-Hth-close comparisons. Current-universe
+survivorship bias remains; DSR/PBO/purged model validation and calibration are **not implemented**.
+All reports are INCONCLUSIVE, and the final two-year holdout is excluded. No calibrated probability,
+expected return, validated option recommendation or broker execution is available in the new path.
+
+Read the [audit](docs/AUDIT.md), [architecture](docs/ARCHITECTURE.md), and [decisions](docs/DECISIONS.md)
+for measured findings, migration status and outstanding phases.
+
+### Evidence commands
+
+Run from `backend` after installing `requirements.txt`:
+
+```bash
+.venv/bin/python -m app.evidence_worker refresh --tickers AAPL,MSFT,NVDA
+.venv/bin/python -m app.evidence_worker validate
+.venv/bin/python -m app.evidence_worker learn-forward
+.venv/bin/python -m app.evidence_worker audit
+```
+
+Omit `--tickers` on refresh for the current S&P 500. That universe is **not** historical membership.
+The local database defaults to `backend/data/evidence.sqlite3` (gitignored); `EVIDENCE_DB_PATH`
+overrides it. Back up this file for journals and immutable experiment history.
+
+New endpoints: `GET /api/v1/evidence`, `POST /api/v1/evidence/commands`,
+`GET/POST /api/v1/evidence/journal`, `GET /api/v1/evidence/ticker/{ticker}`,
+`GET /api/v1/evidence/trials/{id}`, and `GET /api/v1/evidence/lineage/{id}`.
+Append `?format=markdown` to a trial URL for a Markdown report; JSON is the default.
+
+## Legacy Market Tools
+
+These existing pages remain in the **Market tools** menu during migration. Their scores, targets,
+confidence fields and option ideas are unvalidated heuristics, not model approvals. Their local
+watchlists and browser journals are preserved and have not been imported as forward predictions.
+
+| Page | Purpose |
+|------|---------|
+| Agent Bot | AI-style briefing that turns alpha candidates into BUY, SELL, WATCH, and AVOID recommendations with tracking and forward-return journaling. |
+| Institutional Scanner | Alpha ranking, sampled historical returns, assumption-based stress scenarios and a heuristic trade gate. Extreme-option alert is disabled. |
+| NYSE SMID Agent | Institutional scanner workflow for NYSE small/mid-cap names or a custom ticker set. |
+| Alpha Candidates | Main ranked alpha table for S&P 500 or custom watchlists, including trade plans, signal backtests, relative strength, risk filters, options filters, and ask-style analysis. |
+| S&P 500 Dashboard | Market dashboard for movers, sector strength, heatmap, RSI groups, 200 DMA / 200 weekly MA watch, crossovers, and valuation columns. |
+| Market Indicators | Macro/market-risk conditions board with auto-fetched public signals, manual proprietary inputs, source links, import/export, and force refresh. |
+| US Multibagger Scanner | Single-ticker checklist for multibagger-style fundamentals and quality criteria. |
+| Research Page | Deep ticker research at `/research/{ticker}` with price chart, indicators, fundamentals, quant strategies, option ideas, and data-quality notes. |
+
+## Legacy Features
+
+### Alpha Candidates
+
+- Unified ranked alpha score using momentum, trend, relative strength, volatility, drawdown, beta, factor exposure, regime fit, catalyst proxies, and revision proxies.
+- Risk-adjusted ranking with `balanced`, `aggressive`, and `defensive` modes.
+- Regime-aware filtering with `auto`, `risk_on`, `neutral`, and `risk_off` modes.
+- Relative strength versus SPY and sector.
+- Per-signal lightweight backtests with horizon, sample size, win rate, average return, benchmark return, and alpha return.
+- BUY, SELL, WATCH, and AVOID trade plans with entry, buy-below/sell-above, stop, target 1, target 2, risk/reward, confidence, and rationale.
+- Option suggestion fields including strategy, direction, strike, expiry, DTE, IV proxy, IV gate, category, and rules.
+- Option scanner filters for 30 DTE time-decay ideas and 50+ IV proxy premium ideas.
+- Institutional ownership and institutional transaction filters, using available enrichment data.
+- Multiple local watchlists, up to 100 tickers per list, scanned through the same alpha-candidate pipeline.
+- Watchlist journal stored locally in the browser with thesis, invalidation, entry, and live return tracking.
+- Ask-style analysis panel powered by the currently loaded candidate data.
+
+### Agent Bot
+
+- Runs on the full S&P 500 or a watchlist.
+- Produces a briefing with top BUY, SELL, WATCH, and AVOID names.
+- Uses the same alpha candidate engine, trade plans, signal backtests, catalysts, and risk filters.
+- Saves recommendations to a local journal.
+- Tracks open recommendations against current prices.
+- Calculates forward returns over 1W, 1M, 3M, and 6M windows when enough time has passed.
+- Shows alerts for target, stop, and recommendation-state changes.
+
+### Institutional Scanner
+
+- Uses the alpha candidate engine, then adds stricter institutional validation.
+- Walk-forward validation on 20-day forward returns.
+- Bull, base, bear, and high-volatility scenario simulation.
+- Transaction-cost and slippage assumptions.
+- Heuristic strength score from backtest quality, simulation survival, alpha score, and risk profile; not calibrated confidence.
+- TAKE/PASS trade gate.
+- Extreme-option return alert is disabled because a defensible probability model is unavailable.
+- Candidate cards show backtest, simulation, confidence, gate reasons, signals, and trade plan.
+
+### NYSE SMID Agent
+
+- Scans a curated NYSE small/mid-cap universe or a supplied ticker list.
+- Uses the same institutional scanner structure as the S&P 500 scanner.
+- Supports limit, minimum score, risk mode, regime mode, and force refresh.
+- Useful for extending the alpha workflow beyond large-cap S&P 500 names.
+
+### S&P 500 Dashboard
+
+- Date-range presets and custom date ranges.
+- Gainers and losers by selected range.
+- Full S&P 500 table with search, sorting, current price, range return, trailing P/E, forward P/E, and valuation source.
+- Sector summary and sector return comparison.
+- Heatmap view for broad market structure.
+- CSV export for movers.
+- Auto-refresh controls and force-refresh button.
+- RSI sections:
+  - Weekly oversold
+  - Weekly overbought
+  - Daily oversold
+  - Daily overbought
+- LEAPS radar based on oversold/overbought signals.
+- Golden/death cross detection using 50 DMA and 200 DMA.
+- 200 DMA / 200 weekly MA section with crossed-below, below, near, and reclaimed categories.
+
+### Market Indicators
+
+- Fetches public data for signals that can be loaded programmatically.
+- Uses FRED API when `FRED_API_KEY` is configured, with public CSV fallback where available.
+- Uses Yahoo/FMP-style price proxies for market technical signals when available.
+- Includes manual inputs for proprietary or paywalled indicators:
+  - Conference Board consumer confidence
+  - Conference Board net percent stocks higher
+  - Sell-side indicator
+  - Long-term growth 5-year z-score
+  - M&A 10-year z-score
+  - Credit stress indicator
+- Shows source links for manual data points so they can be opened and updated.
+- Supports inline edits, manual state overrides, custom indicator rows, JSON export, and JSON import.
+- Summarizes coverage, triggered conditions, and risk level after refresh.
+
+### Research Page
+
+- Works for any ticker supported by the backend data providers, not only S&P 500 constituents.
+- Candlestick chart with volume.
+- SMA 50 and SMA 200 overlays.
+- Optional EMA overlays.
+- Bollinger Bands.
+- Fibonacci retracement levels.
+- RSI and MACD panels.
+- Editable date range with 1M, 3M, 6M, 1Y, 2Y, 5Y, and custom range.
+- Live quote support through Financial Modeling Prep when `FMP_API_KEY` is set.
+- Data quality block showing whether the page is complete or degraded.
+- Fundamentals:
+  - Trailing P/E
+  - Forward P/E
+  - Market cap
+  - Beta
+  - 52-week range
+  - Dividend yield
+- Quant strategy signals:
+  - Time-Series Trend Following
+  - Multi-Factor Equity Model
+  - Cross-Sectional Momentum
+  - Statistical Arbitrage
+  - Bollinger Band Squeeze
+  - Stochastic Oscillator
+  - ADX Trend Strength
+  - OBV Volume Trend
+  - Machine Learning Alpha composite
+- Option suggestion card using RSI/factor context.
+- LEAPS suggestion card using RSI/factor context.
+- Stored forecast-evidence panel replaces the removed six-formula screening checklist.
+
+### Multibagger Scanner
+
+- Single-ticker scanner for quality and growth characteristics.
+- Optional deep mode.
+- Reports pass/fail/skip for each criterion.
+- Shows available fundamentals such as market cap, P/E, PEG, ROE, ROIC, debt/equity, insider ownership, revenue growth, earnings growth, operating margin, price/sales, and EV/EBITDA.
+- Provides green/fail/skipped summaries to show data gaps clearly.
+
+## Data Accuracy Notes
+
+- Price data primarily comes from Yahoo Finance through `yfinance`.
+- Optional Financial Modeling Prep support can improve live quote and fundamentals coverage when `FMP_API_KEY` is configured.
+- Market condition data uses FRED where possible and manual values for proprietary indicators that are not freely fetchable.
+- Backtests are research-grade checks, not audited institutional backtests. They are useful for signal sanity checks, but point-in-time fundamentals, survivorship-bias-free historical universes, corporate action treatment, and execution-quality assumptions should be improved before relying on results for capital allocation.
+- The app exposes data-quality and coverage metadata where possible so missing or degraded inputs are visible instead of silently filled.
+
+## Improvement Charter
+
+Future rebuild work is guided by `AGENTS.md`. That file turns the master prompt into a repo-level operating charter and adds a lightweight graph engineering layer for:
+
+- data lineage
+- feature dependency tracking
+- signal and forecast traceability
+- validation history
+- portfolio/risk links
+- forward-learning feedback loops
+
+The intended direction is to make every recommendation traceable from data source to feature, model, validation report, signal ledger entry, and realized outcome.
 
 ## Tech Stack
 
 | Layer | Technology |
-|-------|-----------|
-| Backend | Python 3.9+, FastAPI, Pandas, yfinance |
+|-------|------------|
+| Backend | Python 3.9+, FastAPI, Pandas, NumPy, yfinance |
 | Frontend | Next.js 14, React 18, TypeScript, Tailwind CSS |
-| Charts | Plotly.js (CDN), Recharts |
-| Caching | In-memory TTL caches (cachetools) |
+| Charts | Plotly.js on the research page, Recharts on dashboard views |
+| Data access | Yahoo Finance, optional Financial Modeling Prep, FRED/public CSV fallbacks |
+| Caching | In-memory TTL caches via `cachetools` |
+| Persistence | Browser localStorage for watchlists, agent history, and forward journals |
 
 ## Repo Layout
 
-```
-backend/          FastAPI API server
+```text
+backend/
   app/
-    main.py       Routes & endpoints
-    models.py     Pydantic models
-    services/     Business logic (movers, crossovers, research, prices, caching)
-frontend/         Next.js dashboard
+    main.py                       FastAPI routes and endpoint orchestration
+    models.py                     Pydantic response/request models
+    services/
+      alpha.py                    Alpha scoring, trade plans, signal backtests
+      agent_bot.py                AI-style recommendations and journals
+      institutional_scanner.py    Institutional validation, simulation, trade gates
+      nyse_smid_agent.py          NYSE SMID scanning universe
+      research.py                 Ticker research payloads
+      market_conditions.py        Market indicator fetch/manual logic
+      movers.py                   S&P movers
+      rsi_scan.py                 RSI scanners
+      weekly_ma_scan.py           200 DMA / 200 weekly MA scanner
+      crossovers.py               Golden/death cross scanner
+      valuations.py               P/E and valuation enrichment
+      prices.py                   Shared price downloads and validation
+      sp500.py                    Constituents
+      fmp.py                      Financial Modeling Prep integration
+  tests/                          Backend regression tests
+
+frontend/
   src/
-    app/          Pages (dashboard, research/[ticker])
-    components/   UI components (tables, heatmap, charts)
+    app/
+      page.tsx                    Main tabbed app shell
+      research/[ticker]/page.tsx  Deep ticker research page
+    components/                   Dashboard, scanner, bot, indicator UI components
     lib/
-      api.ts      Typed API client & fetch helpers
-      types.ts    Shared response types (mirrors backend models)
-      date.ts     Date utilities for ISO ranges and presets
-      format.ts   Centralized numeric/price/percent formatting
-      screening.ts  Shared GBM/Monte Carlo volatility pipeline
-      optionSuggestions.ts  RSI + factor-based option/LEAPS logic
+      api.ts                      Typed API client
+      types.ts                    Frontend response types
+      alphaAsk.ts                 Ask-style analysis over loaded alpha rows
+      optionSuggestions.ts        Option and LEAPS suggestion helpers
+      screening.ts                Volatility/path screening helpers
+      marketConditions.ts         Market indicator seed definitions
+      date.ts                     Date utilities
+      format.ts                   Number and price formatting
 ```
-
-## Quantitative Trading Strategies
-
-| # | Strategy | What It Does |
-|---|----------|-------------|
-| 1 | Time-Series Trend Following | SMA 20/50 crossover + MACD histogram |
-| 2 | Multi-Factor Equity Model | Momentum + volume quality + volatility composite |
-| 3 | Cross-Sectional Momentum | RSI + weighted multi-timeframe returns |
-| 4 | Statistical Arbitrage | Mean reversion via z-score from 20-day SMA |
-| 5 | Bollinger Band Squeeze | Volatility contraction + breakout direction |
-| 6 | Stochastic Oscillator | %K/%D overbought/oversold crossovers |
-| 7 | ADX Trend Strength | Trend strength (ADX) + direction (+DI/-DI) |
-| 8 | OBV Volume Trend | Confirms price trends via cumulative volume flow |
-| 9 | Machine Learning Alpha | AI-driven composite of 5 weighted features |
-
-Each strategy returns a **BUY / SELL / NEUTRAL** signal with a confidence score and a detailed plain-English explanation of *why*.
-
----
 
 ## Local Development
 
@@ -87,7 +270,13 @@ cd backend
 python3 -m venv .venv
 source .venv/bin/activate
 pip install -r requirements.txt
-uvicorn app.main:app --reload --port 8000
+uvicorn app.main:app --reload --host 127.0.0.1 --port 8000
+```
+
+Use port `8001` instead if `8000` is already taken:
+
+```bash
+uvicorn app.main:app --reload --host 127.0.0.1 --port 8001
 ```
 
 ### Frontend
@@ -95,230 +284,108 @@ uvicorn app.main:app --reload --port 8000
 ```bash
 cd frontend
 npm install
-cp .env.example .env.local   # sets NEXT_PUBLIC_API_BASE_URL=http://localhost:8000
+cp .env.example .env.local
 npm run dev
 ```
 
-Open [http://localhost:3000](http://localhost:3000) in your browser.
+By default the frontend runs at [http://localhost:3000](http://localhost:3000). If you use backend port `8001`, set this in `frontend/.env.local`:
 
-### Environment Variables
+```env
+NEXT_PUBLIC_API_BASE_URL=http://localhost:8001
+```
 
-**Backend** (`backend/.env`):
+If port `3000` is busy, run the frontend on `3001`:
+
+```bash
+npm run dev -- -p 3001
+```
+
+## Environment Variables
+
+### Backend: `backend/.env`
 
 | Variable | Default | Description |
 |----------|---------|-------------|
-| `ALLOWED_ORIGINS` | `*` | Comma-separated CORS origins |
-| `DEFAULT_RANGE_DAYS` | `30` | Default date range for movers |
-| `MAX_RANGE_DAYS` | `366` | Maximum allowed date range |
-| `CONSTITUENTS_TTL_SECONDS` | `86400` | Constituents cache TTL (24h) |
-| `MOVERS_TTL_SECONDS` | `900` | Movers cache TTL (15m) |
-| `FMP_API_KEY` | _(empty)_ | [Financial Modeling Prep](https://site.financialmodelingprep.com/developer/docs/dashboard) API key; when set, research header uses **live quote** from FMP while charts stay on Yahoo daily OHLCV |
-| `FMP_API_BASE` | `https://financialmodelingprep.com/stable` | Override FMP base URL if needed |
+| `ALLOWED_ORIGINS` | `*` | Comma-separated CORS origins. |
+| `DEFAULT_RANGE_DAYS` | `30` | Default date range for movers. |
+| `MAX_RANGE_DAYS` | `366` | Maximum allowed movers date range. |
+| `CONSTITUENTS_TTL_SECONDS` | `86400` | S&P 500 constituents cache TTL. |
+| `MOVERS_TTL_SECONDS` | `900` | Movers cache TTL. |
+| `FMP_API_KEY` | empty | Financial Modeling Prep key for live quote/fundamental enrichment. |
+| `FMP_API_BASE` | `https://financialmodelingprep.com/stable` | Override for the FMP base URL. |
+| `FRED_API_KEY` | empty | FRED key for market indicator data. |
+| `MARKET_cb_consumer_confidence` | empty | Manual market indicator override. |
+| `MARKET_cb_net_pct_stocks_higher` | empty | Manual market indicator override. |
+| `MARKET_sell_side_indicator` | empty | Manual market indicator override. |
+| `MARKET_ltg_5yr_z` | empty | Manual market indicator override. |
+| `MARKET_mna_10yr_z` | empty | Manual market indicator override. |
+| `MARKET_credit_stress_indicator` | empty | Manual market indicator override. |
 
-**Frontend** (`frontend/.env.local`):
+### Frontend: `frontend/.env.local`
 
 | Variable | Example | Description |
 |----------|---------|-------------|
-| `NEXT_PUBLIC_API_BASE_URL` | `http://localhost:8000` | Backend API URL |
+| `NEXT_PUBLIC_API_BASE_URL` | `http://localhost:8000` | Backend API URL used by the browser app. |
 
-### API Endpoints
+## API Endpoints
 
 | Method | Endpoint | Description |
 |--------|----------|-------------|
-| `GET` | `/health` | Health check |
-| `GET` | `/api/constituents` | S&P 500 constituent list |
-| `GET` | `/api/movers` | Top gainers/losers with `?start=&end=&limit=&includeAll=` |
-| `GET` | `/api/movers.csv` | CSV export of movers |
-| `GET` | `/api/institutional-scanner` | Institutional-grade scanner with walk-forward backtests, simulation validation, confidence, and trade gate |
-| `GET` | `/api/alpha-candidates` | Ranked alpha candidates with filters for score, sector, beta, risk mode, and market regime |
-| `POST` | `/api/alpha-watchlist` | Ranked alpha candidates for a supplied watchlist of up to 100 tickers |
-| `GET` | `/api/crossovers` | Golden/death cross detection with `?threshold=` |
-| `GET` | `/api/research/{ticker}` | Deep research with `?start=&end=` date range |
+| `GET` | `/health` | Backend health check. |
+| `GET` | `/api/constituents` | S&P 500 constituents. |
+| `GET` | `/api/movers` | S&P movers with date range, limit, include-all, and refresh options. |
+| `GET` | `/api/movers.csv` | CSV export for movers. |
+| `GET` | `/api/crossovers` | Golden/death cross scanner. |
+| `GET` | `/api/weekly-ma-watch` | 200 DMA / 200 weekly MA scanner. |
+| `GET` | `/api/rsi-oversold` | Weekly RSI oversold scanner. |
+| `GET` | `/api/rsi-overbought` | Weekly RSI overbought scanner. |
+| `GET` | `/api/rsi-daily-oversold` | Daily RSI oversold scanner. |
+| `GET` | `/api/rsi-daily-overbought` | Daily RSI overbought scanner. |
+| `GET` | `/api/research/{ticker}` | Deep ticker research payload. |
+| `GET` | `/api/move-finder` | Move-finder endpoint for large move setups. |
+| `GET` | `/api/alpha-candidates` | Ranked S&P 500 alpha candidates. |
+| `POST` | `/api/alpha-watchlist` | Ranked alpha candidates for a supplied watchlist of up to 100 tickers. |
+| `GET` | `/api/institutional-scanner` | Institutional scanner for S&P 500 or NYSE SMID universe. |
+| `GET` | `/api/nyse-smid-agent` | NYSE SMID institutional agent endpoint. |
+| `POST` | `/api/agent-bot/run` | Agent Bot recommendations, tracking, alerts, and forward journal. |
+| `GET` | `/api/multibagger/{ticker}` | Multibagger checklist for one ticker. |
+| `GET` | `/api/market-conditions/fetch` | Market indicator fetch and manual-value status. |
 
----
+## Testing
 
-## Free Deployment Guide
+### Backend
 
-Deploy the entire app for free using **Render** (backend) + **Vercel** (frontend).
-
-### Step 1: Deploy Backend on Render
-
-1. Sign up at [render.com](https://render.com) with your GitHub account
-2. Click **New +** > **Web Service**
-3. Connect the repository and configure:
-
-| Setting | Value |
-|---------|-------|
-| Name | `sp500-api` |
-| Root Directory | `backend` |
-| Runtime | Python 3 |
-| Build Command | `pip install -r requirements.txt` |
-| Start Command | `uvicorn app.main:app --host 0.0.0.0 --port $PORT` |
-| Instance Type | **Free** |
-
-4. Add environment variables:
-
-| Variable | Value |
-|----------|-------|
-| `ALLOWED_ORIGINS` | `https://your-app.vercel.app` (update after Step 2) |
-| `PYTHON_VERSION` | `3.11` |
-
-5. Click **Create Web Service** -- you'll get a URL like `https://sp500-api.onrender.com`
-
-> **Note:** Render free tier spins down after 15 min of inactivity. First request after idle takes ~30-60s to cold-start.
-
-### Step 2: Deploy Frontend on Vercel
-
-1. Sign up at [vercel.com](https://vercel.com) with your GitHub account
-2. Click **Add New Project** > import the repository
-3. Configure:
-
-| Setting | Value |
-|---------|-------|
-| Framework Preset | Next.js (auto-detected) |
-| Root Directory | `frontend` |
-
-4. Add environment variable:
-
-| Variable | Value |
-|----------|-------|
-| `NEXT_PUBLIC_API_BASE_URL` | `https://sp500-api.onrender.com` (your Render URL) |
-
-5. Click **Deploy** -- you'll get a URL like `https://sp500-analyzer.vercel.app`
-
-### Step 3: Update CORS
-
-Go back to Render > your service > **Environment** > update `ALLOWED_ORIGINS` to your actual Vercel URL. Render will auto-redeploy.
-
-### Free Tier Summary
-
-| Service | Hosts | Free Limits |
-|---------|-------|-------------|
-| **Vercel** | Next.js frontend | 100 GB bandwidth/mo, unlimited deploys |
-| **Render** | FastAPI backend | 750 hrs/mo, sleeps after 15 min idle |
-
-Both auto-deploy on every `git push` to main.
-
----
-
-## Institutional-Grade Scanner Philosophy
-
-The Institutional Scanner is designed to behave like a top-tier quantitative analyst: skeptical, rigorous, and conservative. It operates under the principle that **no trade is better than a bad trade**.
-
-### How It Works
-
-1. **Walk-Forward Backtests**
-   - Uses only data available at signal time (no lookahead bias)
-   - Measures 20-day forward returns from historical signals
-   - Computes win rate, average return, alpha vs SPY, and max drawdown
-   - Requires minimum 20 samples for statistical significance
-
-2. **Simulation Validation**
-   - Tests candidates under four scenarios: bull, base, bear, high-volatility
-   - Includes realistic transaction costs (20 bps round-trip)
-   - Adds slippage for realistic fills (5 bps adverse)
-   - Edge must survive all scenarios to pass
-
-3. **Calibrated Confidence**
-   - Computed from backtest performance, simulation survival, alpha score, and risk score
-   - Penalized for small sample sizes or failed simulation scenarios
-   - Trustworthiness flag indicates whether confidence is reliable
-
-4. **Hard Trade Gate**
-   - Only emit TAKE when ALL conditions pass:
-     - Confidence ≥ 75%
-     - Win rate ≥ 62%
-     - Sample size ≥ 20
-     - Alpha vs benchmark ≥ 3%
-     - All simulation scenarios survive
-   - Otherwise PASS (most candidates will PASS)
-
-5. **High-Convexity Options Alert**
-   - Detects far-OTM option setups with ≥10% probability of 100x return
-   - Based on stock volatility, momentum, and technical setup
-   - Only alerts when both probability threshold AND strong alpha score (≥70) are met
-   - Rooftop shout (🚨) in UI when detected
-
-### Design Principles
-
-- **Conservative by default**: Prefers fewer, better trades over volume
-- **No fabricated numbers**: All metrics computed from actual data; missing data degrades honestly
-- **Transparent reasoning**: Every PASS decision includes specific reasons
-- **Walk-forward validation**: Historical analysis prevents overfitting
-- **Real-world costs**: Transaction costs and slippage are always included
-
-**Disclaimer**: This is research and screening software for educational purposes, not investment advice.
-
----
-
-## NYSE SMID Universe ($100M-$2B)
-
-The NYSE SMID Agent extends the institutional scanner to small-mid cap stocks listed on the NYSE.
-
-### Universe Definition
-
-- **Exchange**: NYSE only (not Nasdaq, not AMEX)
-- **Market Cap**: Greater than $100M and less than $2B
-- **Exclusions**: ETFs, funds, ADRs, preferreds, warrants
-- **Liquidity Filter**: Minimum $2.00 price
-- **Data Source**: Financial Modeling Prep (requires `FMP_API_KEY`)
-
-### How It Works
-
-The NYSE SMID Agent **reuses the existing S&P 500 data pipeline**:
-
-1. **Constituents**: Fetched from FMP stock screener with market cap and exchange filters
-2. **Prices**: Same `fetch_close_prices` function (Yahoo Finance + FMP fallback)
-3. **Alpha Engine**: Same `compute_alpha_candidates` scoring model
-4. **Institutional Gate**: Same walk-forward backtest + simulation + confidence framework
-
-### Usage
-
-**API**: 
 ```bash
-# Scan entire NYSE SMID universe
-GET /api/nyse-smid-agent?limit=20&minScore=65
-
-# Scan specific tickers within the universe
-GET /api/nyse-smid-agent?tickers=AAPL,MSFT,GOOGL&limit=20
+cd backend
+source .venv/bin/activate
+pytest
 ```
 
-**Frontend**: Navigate to "NYSE SMID Agent" tab
+### Frontend
 
-**Requirements**: Set `FMP_API_KEY` in environment for NYSE listings + market cap data
+```bash
+cd frontend
+npm run lint
+npm run build
+```
 
-### Performance
+## Suggested Backtest Roadmap
 
-- Universe is larger than S&P 500 (~800-1200 stocks vs 500)
-- Min alpha score pre-filters before expensive walk-forward backtests
-- Price data cached with 15-minute TTL
-- Constituents cached with 24-hour TTL
+The current app includes signal-level and institutional-style validation. A true portfolio backtest can be added as a dedicated Backtest Lab without making the app heavy:
 
----
+1. Define a strategy contract: universe, rebalance cadence, holding period, score threshold, top N, risk mode, regime mode, transaction cost, slippage, and benchmark.
+2. Build a daily feature matrix using only data available at each signal date.
+3. Rank the universe on each rebalance date, then enter at the next tradable price.
+4. Track portfolio equity, positions, turnover, cash, sector exposure, beta, and drawdown.
+5. Compare against SPY, sector-neutral ranking, and equal-weight S&P 500 baselines.
+6. Report CAGR, volatility, Sharpe, Sortino, max drawdown, hit rate, average win/loss, alpha/beta, information ratio, exposure, and sample count.
+7. Cache backtest results by config and data version so the UI stays fast.
 
-## How Data & Signals Work
+## Deployment
 
-- **Constituents**: Scraped from Wikipedia's "List of S&P 500 companies"
-- **Ticker normalization**: Share classes like `BRK.B` are converted to Yahoo format (`BRK-B`)
-- **Prices**: Historical OHLCV from Yahoo Finance via `yfinance`; optional **live** header price/change/volume from [Financial Modeling Prep](https://site.financialmodelingprep.com/developer/docs) when `FMP_API_KEY` is set
-- **Caching**: Constituents cached 24h, movers cached 15m, research cached per ticker+date range
-- **Indicators**:
-  - All standard indicators (SMA, EMA, RSI, MACD, Bollinger, Fibonacci, Stochastic, ADX, OBV) are computed server-side
-  - RSI for research and RSI scans share the same Wilder formula via a common `indicators.py` helper for consistency
-- **Quantitative Stock Screening**:
-  - Uses research OHLCV data to compute GBM and Monte Carlo once, then reuses that pipeline for:
-    - The 6-formula screening table (Bayes, GBM, Itô, Black‑Scholes, Markowitz, Monte Carlo)
-    - Factor-based option and LEAPS suggestions when RSI is missing or neutral
-  - Screening results also output a **Results summary** and a **Suggested next move** (bullish / bearish / review)
-- **Option & LEAPS Suggestions**:
-  - **RSI-based suggestions**: Daily/weekly RSI drives bullish (oversold) vs bearish (overbought) strategies, strike range, and expiry
-  - **Factor-based suggestions**: When RSI is missing/neutral, the app uses crossover signal, GBM, Monte Carlo, 52‑week range, and beta
-  - Both near-term and LEAPS suggestions include a **Backtest key** (e.g. `crossover:golden_cross · gbm:bullish · 52w:near_low`) so you can filter and analyze results offline
+The app can be deployed with a split frontend/backend setup:
 
-## Performance Notes
+- Backend: Render, Railway, Fly.io, or another Python/FastAPI host.
+- Frontend: Vercel, Netlify, or another Next.js host.
 
-- Constituents are cached in-memory for 24h by default
-- Movers results are cached per (start, end) for 15 minutes
-- Research results are cached per (ticker, start, end) with configurable TTL
-- Price downloads are batched to reduce Yahoo Finance throttling risk
-- GBM and Monte Carlo volatility signals are computed once per research payload and reused across the screening table and option/LEAPS suggestion logic
+For hosted deployments, set `ALLOWED_ORIGINS` on the backend to the frontend URL and set `NEXT_PUBLIC_API_BASE_URL` on the frontend to the backend URL.

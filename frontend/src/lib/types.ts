@@ -10,6 +10,8 @@ export type MoverRow = {
   pctChange: number;
   trailingPE: number | null;
   forwardPE: number | null;
+  valuationSource: string | null;
+  valuationAsOf: string | null;
 };
 
 export type SectorSummaryRow = {
@@ -47,6 +49,7 @@ export type CrossoverRow = {
   dma50: number;
   dma200: number;
   gapPct: number;
+  gapChange5d: number;
   signal: "near_golden_cross" | "near_death_cross";
 };
 
@@ -171,7 +174,7 @@ export type ResearchData = {
   changePct: number;
   volume: number;
   avgVolume: number;
-  /** Last daily close in the OHLCV series (Yahoo); set when live quote overrides header price. */
+  /** Last daily close in the OHLCV series; set when a latest quote overrides the header price. */
   chartLastClose?: number;
   liveQuote?: LiveQuoteMeta | null;
   latestRSI: number | null;
@@ -568,8 +571,12 @@ export type InstitutionalBacktest = {
   medianReturn: number | null;
   benchmarkAvgReturn: number | null;
   alphaAvgReturn: number | null;
+  returnStd: number | null;
+  alphaStd: number | null;
   maxDrawdown: number | null;
   sampleSize: number;
+  horizonDays: number;
+  overlappingSamples: boolean;
   valid: boolean;
 };
 
@@ -672,7 +679,16 @@ export type InstitutionalScannerResponse = {
     warnings: string[];
     scannerVersion: string;
     status: string;
+    error?: string;
+    universe?: string;
+    universeType?: string;
+    requested?: number;
+    available?: number;
+    coveragePct?: number;
+    missingTickers?: string[];
+    priceAsOf?: string | null;
     backtestHorizon: string;
+    backtestSampling?: string;
     simulationScenarios: string[];
     tradeGate: {
       minConfidence: number;
@@ -681,6 +697,7 @@ export type InstitutionalScannerResponse = {
       minAlphaVsBenchmark: number;
     };
     convexityAlert: {
+      enabled?: boolean;
       minProbability: number;
       minReturn: string;
     };

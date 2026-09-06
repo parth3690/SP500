@@ -1,9 +1,8 @@
 from __future__ import annotations
 
 import datetime as dt
+import math
 import os
-import re
-import statistics
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from io import StringIO
 from datetime import datetime, timezone
@@ -94,6 +93,8 @@ def _fred_series(
 
 
 def _zscore(series: list[float], window: int) -> Optional[float]:
+    if not series or any(not math.isfinite(value) for value in series):
+        return None
     if len(series) < window + 1:
         window = len(series) - 1
     if window < 12:
@@ -107,6 +108,29 @@ def _zscore(series: list[float], window: int) -> Optional[float]:
     return (series[-1] - mean) / sd
 
 
+def _parse_multpl_pe_table(table: pd.DataFrame) -> dict[str, float]:
+    """Parse the Date/Value table without confusing footnotes or years for P/E."""
+    if table is None or table.empty or not {"Date", "Value"}.issubset(table.columns):
+        return {}
+    parsed = pd.DataFrame(
+        {
+            "date": pd.to_datetime(table["Date"], errors="coerce"),
+            "value": pd.to_numeric(
+                table["Value"].astype(str).str.extract(r"(-?\d+(?:\.\d+)?)", expand=False),
+                errors="coerce",
+            ),
+        }
+    ).dropna()
+    parsed = parsed.loc[
+        parsed["value"].map(math.isfinite)
+        & parsed["value"].between(1.0, 250.0, inclusive="both")
+    ].sort_values("date")
+    return {
+        row.date.strftime("%Y-%m"): float(row.value)
+        for row in parsed.itertuples(index=False)
+    }
+
+
 def _fetch_multpl_pe() -> dict[str, float]:
     url = "https://www.multpl.com/s-p-500-pe-ratio/table/by-month"
     try:
@@ -116,30 +140,15 @@ def _fetch_multpl_pe() -> dict[str, float]:
             html = response.text
     except Exception:
         return {}
-    out: dict[str, float] = {}
-    for chunk in html.split("<tr"):
-        m_date = re.search(r"([A-Z][a-z]{2})\s+\d+,\s+(\d{4})</td>", chunk)
-        if not m_date:
-            continue
-        tds = re.findall(r"<td[^>]*>(.*?)</td>", chunk, re.DOTALL)
-        if len(tds) < 2:
-            continue
-        val_text = re.sub(r"<[^>]+>", "", tds[1])
-        val_text = val_text.replace("\n", " ").strip()
-        m_num = re.search(r"([\d.]+)", val_text)
-        if not m_num:
-            continue
-        try:
-            val = float(m_num.group(1))
-        except ValueError:
-            continue
-        mon, year = m_date.group(1), m_date.group(2)
-        try:
-            month_num = dt.datetime.strptime(mon, "%b").month
-            out[f"{year}-{month_num:02d}"] = val
-        except ValueError:
-            continue
-    return out
+    try:
+        tables = pd.read_html(StringIO(html))
+    except (ValueError, ImportError):
+        return {}
+    for table in tables:
+        parsed = _parse_multpl_pe_table(table)
+        if parsed:
+            return parsed
+    return {}
 
 
 def _read_manual(condition_id: str) -> Optional[float]:
@@ -197,8 +206,12 @@ def _fetch_valuation_z() -> dict[str, Any]:
     if not pe:
         return {"value": None, "state": "unknown", "fetched": False, "note": "Could not load trailing P/E"}
     combined: list[float] = []
+    latest_period: Optional[str] = None
     for k in sorted(set(pe) & set(yoy)):
+        if not (1.0 <= pe[k] <= 250.0 and -20.0 <= yoy[k] <= 30.0):
+            continue
         combined.append(pe[k] + yoy[k])
+        latest_period = k
     z = _zscore(combined, 120)
     if z is None:
         return {"value": None, "state": "unknown", "fetched": False, "note": "Insufficient history for z-score"}
@@ -207,7 +220,7 @@ def _fetch_valuation_z() -> dict[str, Any]:
         "value": round(z, 2),
         "state": "triggered" if triggered else "not_triggered",
         "fetched": True,
-        "note": "10yr z of (trailing S&P 500 P/E + YoY CPI)",
+        "note": f"10yr z of (trailing S&P 500 P/E + YoY CPI), through {latest_period}",
     }
 
 
@@ -268,7 +281,7 @@ def _download_close(symbol: str, *, period: str = "1y") -> Optional[pd.Series]:
         except Exception:
             pass
 
-    history = fetch_fmp_price_history(symbol, start, dt.date.today() + dt.timedelta(days=1))
+    history = fetch_fmp_price_history(symbol, start, dt.date.today())
     if history.empty or "Close" not in history.columns:
         return None
     closes = history["Close"].dropna()
@@ -388,7 +401,7 @@ def _fetch_manual(condition_id: str, predicate) -> dict[str, Any]:
 
 
 def _risk_assessment(fetched_count: int, triggered_count: int, total_count: int) -> tuple[int, str, str]:
-    coverage_pct = round((fetched_count / total_count) * 100) if total_count else 0
+    coverage_pct = int((fetched_count / total_count) * 100 + 0.5) if total_count else 0
     if coverage_pct < 50:
         return coverage_pct, "Unknown", "Insufficient"
     triggered_ratio = triggered_count / max(fetched_count, 1)
