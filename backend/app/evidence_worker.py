@@ -10,7 +10,7 @@ from .services.evidence_store import EvidenceStore
 
 def main() -> None:
     parser = argparse.ArgumentParser()
-    parser.add_argument("command", choices=["refresh", "validate", "learn-forward", "audit"])
+    parser.add_argument("command", choices=["refresh", "analyze", "validate", "learn-forward", "audit"])
     parser.add_argument("--tickers", default="", help="Comma-separated symbols; empty refresh uses current S&P 500")
     args = parser.parse_args()
     request = CommandRequest(command=args.command, tickers=[t for t in args.tickers.split(",") if t.strip()])

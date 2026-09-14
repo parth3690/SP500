@@ -708,7 +708,7 @@ export default function ResearchPage() {
           </div>
 
           {/* Custom date inputs */}
-          <div className="flex items-center gap-2">
+          <div className="grid grid-cols-[auto_minmax(0,1fr)] items-center gap-2 sm:flex sm:flex-wrap">
             <label className="text-xs text-slate-500">From</label>
             <input
               type="date"

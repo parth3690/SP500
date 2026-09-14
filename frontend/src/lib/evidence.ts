@@ -5,18 +5,49 @@ export type Observation = {
   ticker: string;
   name: string;
   sector: string;
-  price: number;
+  price: number | null;
   rank: number;
-  asOf: string;
+  asOf: string | null;
   features: {
     momentum_12_1: number;
     reversal_21: number;
     high_252: number;
     trend_63_vol: number;
-  };
+  } | null;
   dataVersion: string;
   action: string;
   reason: string;
+  decisionId: string;
+  decisionVersion: string;
+  strengthRank: number | null;
+  relativeStrengthPct: number | null;
+  volatilityPct: number | null;
+  atrPct: number | null;
+  liveBlockers: string[];
+  checks: { key: string; label: string; passed: boolean }[];
+  history: {
+    status: string;
+    samples: number;
+    netReturnPct: number | null;
+    netExcessPct: number | null;
+    hitRatePct: number | null;
+    holdoutStart?: string;
+    limitations?: string[];
+    skipped: number;
+  } | null;
+  plan: {
+    referencePrice: number;
+    entryLow: number;
+    entryHigh: number;
+    stop: number;
+    target1: number;
+    target2: number;
+    riskPct: number;
+    netRewardRisk: number;
+    costBps: number;
+    horizonDays: number;
+    conditions: string[];
+  } | null;
 };
 export type Quality = {
   ticker: string;
@@ -24,6 +55,13 @@ export type Quality = {
   rows: number;
   asOf: string | null;
   issues: string[];
+};
+export type DecisionSummary = Pick<Observation,
+  "ticker" | "name" | "sector" | "price" | "rank" | "asOf" | "dataVersion" |
+  "action" | "reason" | "decisionId" | "relativeStrengthPct"
+> & {
+  history: Pick<NonNullable<Observation["history"]>, "status" | "samples" | "netExcessPct"> | null;
+  plan: Pick<NonNullable<Observation["plan"]>, "entryLow" | "entryHigh" | "stop" | "target2"> | null;
 };
 export type Snapshot = {
   id: string;
@@ -73,7 +111,14 @@ export type Trial = {
 export type Evidence = {
   action: string;
   reasons: string[];
-  today: Observation[];
+  decisions: {
+    status: string;
+    counts: Record<string, number>;
+    regime: string;
+    version: string;
+    evaluatedAt: string | null;
+  };
+  today: DecisionSummary[];
   dataHealth: {
     status: string;
     expectedSession: string;
@@ -85,6 +130,7 @@ export type Evidence = {
     pendingCount: number;
     promotedModels: number;
     note: string;
+    modelVersion: string;
     horizons: {
       horizonDays: number;
       scored: number;

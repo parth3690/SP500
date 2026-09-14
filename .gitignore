@@ -29,3 +29,4 @@ Thumbs.db
 
 # Local research snapshots, journals and generated reports
 backend/data/
+.nightly-reports/

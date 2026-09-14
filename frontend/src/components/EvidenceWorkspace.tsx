@@ -2,6 +2,8 @@
 
 import { useCallback, useEffect, useRef, useState } from "react";
 import Link from "next/link";
+import DecisionDetails, { decisionColor, money } from "@/components/DecisionDetails";
+import { useEvidenceSync } from "@/lib/useEvidenceSync";
 import {
   Activity,
   ArrowDownToLine,
@@ -32,6 +34,7 @@ import {
   type Forecast,
   type Lineage,
   type Trial,
+  type Observation,
 } from "@/lib/evidence";
 
 const inputClass =
@@ -70,11 +73,14 @@ function Stat({
 
 export default function EvidenceWorkspace({ view }: { view: EvidenceView }) {
   const [data, setData] = useState<Evidence | null>(null);
+  const loadRequest = useRef(0);
   const [error, setError] = useState("");
   const [pending, setPending] = useState(false);
   const [scope, setScope] = useState("sp500");
   const [symbols, setSymbols] = useState("");
   const [search, setSearch] = useState("");
+  const [actionFilter, setActionFilter] = useState("all");
+  const [setup, setSetup] = useState<Observation | null>(null);
   const [page, setPage] = useState(0);
   const [issuesOnly, setIssuesOnly] = useState(true);
   const [journal, setJournal] = useState<{ rows: Forecast[]; total: number }>({
@@ -95,15 +101,20 @@ export default function EvidenceWorkspace({ view }: { view: EvidenceView }) {
   });
 
   const load = useCallback(async () => {
+    const id = ++loadRequest.current;
     try {
-      setData(await evidenceRequest<Evidence>());
-      setError("");
+      const result = await evidenceRequest<Evidence>();
+      if (id === loadRequest.current) {
+        setData(result);
+        setError("");
+      }
     } catch (e) {
-      setError(
+      if (id === loadRequest.current) setError(
         e instanceof Error ? e.message : "Unable to load stored evidence",
       );
     }
   }, []);
+  const sync = useEvidenceSync(load);
   const loadJournal = useCallback(async () => {
     try {
       setJournal(await evidenceRequest(`/journal?offset=${offset}&limit=50`));
@@ -113,6 +124,7 @@ export default function EvidenceWorkspace({ view }: { view: EvidenceView }) {
   }, [offset]);
   useEffect(() => {
     void load();
+    return () => { loadRequest.current += 1; };
   }, [load]);
   useEffect(() => {
     if (view === "journal") void loadJournal();
@@ -121,12 +133,8 @@ export default function EvidenceWorkspace({ view }: { view: EvidenceView }) {
     (j) => j.status === "queued" || j.status === "running",
   );
   useEffect(() => {
-    if (!activeJob && !pending) return;
-    const timer = setInterval(() => {
-      void load();
-    }, 2000);
-    return () => clearInterval(timer);
-  }, [activeJob?.id, pending, load]);
+    if (activeJob) sync.check();
+  }, [activeJob?.id, sync.check]);
 
   async function run(command: string) {
     setPending(true);
@@ -161,6 +169,18 @@ export default function EvidenceWorkspace({ view }: { view: EvidenceView }) {
       setError(String(e));
     }
   }
+  async function reviewSetup(ticker: string) {
+    setPending(true);
+    try {
+      const result = await evidenceRequest<{ observation: Observation | null }>(`/ticker/${encodeURIComponent(ticker)}`);
+      if (!result.observation) throw new Error("This setup is no longer in the active snapshot. Reload results.");
+      setSetup(result.observation);
+    } catch (e) {
+      setError(String(e));
+    } finally {
+      setPending(false);
+    }
+  }
   async function saveNote() {
     if (!selected) return;
     setPending(true);
@@ -179,17 +199,17 @@ export default function EvidenceWorkspace({ view }: { view: EvidenceView }) {
       setPending(false);
     }
   }
-  const busy = pending || Boolean(activeJob);
+  const busy = pending || Boolean(activeJob) || sync.busy;
   const snapshot = data?.dataHealth.snapshot;
   const filtered =
     data?.today.filter((r) =>
       `${r.ticker} ${r.name} ${r.sector}`
         .toLowerCase()
-        .includes(search.toLowerCase()),
+        .includes(search.toLowerCase()) && (actionFilter === "all" || r.action === actionFilter),
     ) ?? [];
   useEffect(() => {
     setPage(0);
-  }, [search, snapshot?.id]);
+  }, [search, actionFilter, snapshot?.id]);
 
   return (
     <section className="mx-auto max-w-[1600px] px-4 py-6 sm:px-6">
@@ -205,31 +225,35 @@ export default function EvidenceWorkspace({ view }: { view: EvidenceView }) {
             {snapshot ? `Prices: ${snapshot.asOf}` : "No stored prices"}
           </span>
           <button
-            onClick={() => void load()}
+            onClick={() => void sync.refresh()}
+            disabled={busy}
             className={buttonClass}
-            title="Reload stored results"
-            aria-label="Reload stored results"
+            title="Refresh market data and decisions"
+            aria-label="Refresh market data and decisions"
           >
             <RefreshCw size={16} />
           </button>
         </div>
       </header>
-      {error && (
+      {(error || sync.error) && (
         <div
           role="alert"
           className="my-4 border-l-2 border-rose-500 bg-rose-950/20 p-3 text-sm text-rose-200"
         >
-          {error}
+          {error || sync.error}
         </div>
       )}
-      {activeJob && (
+      {(activeJob || sync.state?.status === "running") && (
         <div
           role="status"
           className="my-4 flex items-center gap-3 border-l-2 border-cyan-400 bg-cyan-950/20 p-3 text-sm"
         >
           <LoaderCircle className="shrink-0 animate-spin" size={16} />
-          {activeJob.detail}
+          {sync.state?.status === "running" ? sync.state.detail : activeJob?.detail}
         </div>
+      )}
+      {sync.state?.status === "cooldown" && (
+        <p role="status" className="my-4 border-l-2 border-amber-400 pl-3 text-sm text-amber-200">{sync.state.detail}</p>
       )}
       {data?.jobs[0]?.status === "failed" && !activeJob && (
         <div
@@ -250,46 +274,54 @@ export default function EvidenceWorkspace({ view }: { view: EvidenceView }) {
           {view === "today" && (
             <>
               <div className="my-6 flex flex-col items-start gap-4 border-y border-slate-700 py-5 sm:flex-row sm:items-center sm:gap-5">
-                <div className="flex items-center gap-3 text-amber-300">
+                <div className="flex items-center gap-3 text-emerald-300">
                   <Activity size={22} />
-                  <strong className="text-lg">NO TRADE</strong>
+                  <strong className="text-lg">{data.dataHealth.status === "stale" ? sync.busy ? "Updating market data" : "Prices need refresh" : `${data.decisions.counts["LONG SETUP"]} long setups`}</strong>
                 </div>
                 <div className="min-w-0 text-sm text-slate-300 sm:flex-1">
-                  {data.reasons[0]}.<br />
-                  <span className="text-slate-400">{data.reasons[1]}.</span>
+                  SPY regime: {data.decisions.regime.replaceAll("_", " ")}. Paper research only.<br />
+                  <span className="text-slate-400">Live approval withheld: {data.reasons[0].toLowerCase()}.</span>
                 </div>
                 <span className="text-xs uppercase text-slate-400">
-                  Research mode
+                  {data.decisions.version}
                 </span>
               </div>
               <div className="mb-6 grid grid-cols-2 gap-5 md:grid-cols-4">
                 <Stat label="Ready data">
                   {snapshot ? pct(snapshot.coveragePct, 1) : "Unavailable"}
                 </Stat>
-                <Stat label="Recorded observations">
-                  {data.modelHealth.forecastCount}
+                <Stat label="Watch / wait">
+                  {data.decisions.counts.WATCH + data.decisions.counts.WAIT}
                 </Stat>
-                <Stat label="Scored forward">
-                  {data.modelHealth.scoredCount}
+                <Stat label="Avoid">
+                  {data.decisions.counts.AVOID}
                 </Stat>
-                <Stat label="Approved models">
-                  {data.modelHealth.promotedModels}
+                <Stat label="Data blocked">
+                  {data.decisions.counts["DATA BLOCKED"]}
                 </Stat>
               </div>
               {data.dataHealth.status === "stale" && (
                 <p className="mb-4 text-sm text-amber-300">
                   Stored prices are stale. Expected completed session:{" "}
                   {data.dataHealth.expectedSession}. New observations are
-                  blocked.
+                  blocked until updated prices pass data-quality checks.
                 </p>
               )}
               <div className="mb-3 flex flex-wrap items-center justify-between gap-3">
                 <h2 className="text-base font-semibold">
-                  Baseline observations{" "}
+                  Ranked setups{" "}
                   <span className="font-normal text-slate-400">
-                    / 12-1 momentum rank
+                    / risk-adjusted strength
                   </span>
                 </h2>
+                <div className="flex flex-wrap items-center gap-2">
+                <button disabled={busy || !snapshot} className={buttonClass} onClick={() => void run("analyze")}>
+                  <Activity size={16} /> {data.dataHealth.status === "stale" ? "Refresh & evaluate" : "Evaluate setups"}
+                </button>
+                <select aria-label="Decision filter" value={actionFilter} onChange={(e) => setActionFilter(e.target.value)} className={inputClass}>
+                  <option value="all">All decisions</option>
+                  {["LONG SETUP", "WATCH", "WAIT", "AVOID", "DATA BLOCKED"].map((a) => <option key={a} value={a}>{a}</option>)}
+                </select>
                 <label className="flex items-center gap-2">
                   <Search size={16} className="text-slate-400" />
                   <input
@@ -300,11 +332,12 @@ export default function EvidenceWorkspace({ view }: { view: EvidenceView }) {
                     className={inputClass}
                   />
                 </label>
+                </div>
               </div>
               {!filtered.length ? (
                 <Empty>
                   {snapshot
-                    ? "No observations match the current data-quality requirements and filter."
+                    ? data.decisions.status === "not_evaluated" ? "Stored snapshot has no assessment for this policy. Evaluate setups to begin." : "No stocks match the current decision and search filters."
                     : "No market snapshot yet. Open Data Health to load a universe."}
                 </Empty>
               ) : (
@@ -315,10 +348,11 @@ export default function EvidenceWorkspace({ view }: { view: EvidenceView }) {
                         <th>Rank</th>
                         <th>Stock</th>
                         <th>Close</th>
-                        <th>12-1 return</th>
-                        <th>1M reversal</th>
-                        <th>52W closing-high distance</th>
+                        <th>63-session excess / SPY</th>
+                        <th>Historical excess / 21 sessions</th>
                         <th>Decision</th>
+                        <th>Entry / stop / target 2</th>
+                        <th>Assessment</th>
                         <th>Source</th>
                       </tr>
                     </thead>
@@ -340,17 +374,27 @@ export default function EvidenceWorkspace({ view }: { view: EvidenceView }) {
                               {r.name}
                             </div>
                           </td>
-                          <td>${r.price.toFixed(2)}</td>
-                          <td>{pct(r.features.momentum_12_1 * 100)}</td>
-                          <td>{pct(r.features.reversal_21 * 100)}</td>
-                          <td>{pct(r.features.high_252 * 100)}</td>
-                          <td className="text-xs text-amber-300">NO TRADE</td>
+                          <td>{money(r.price)}</td>
+                          <td>{pct(r.relativeStrengthPct)}</td>
+                          <td>
+                            {pct(r.history?.netExcessPct)}
+                            <div className="text-xs text-slate-500">{r.history ? `${r.history.samples} periods / ${r.history.status}` : "No diagnostic"}</div>
+                            {r.history && <div className="text-xs text-slate-500">Net of costs vs SPY</div>}
+                          </td>
+                          <td className="max-w-64 whitespace-normal">
+                            <strong className={`text-xs ${decisionColor(r.action)}`}>{r.action}</strong>
+                            <div className="mt-1 text-xs text-slate-400">{r.reason}</div>
+                          </td>
+                          <td className="text-xs">
+                            {r.plan ? <><div>{money(r.plan.entryLow)} to {money(r.plan.entryHigh)}</div><div className="mt-1 text-slate-400">{money(r.plan.stop)} / {money(r.plan.target2)}</div></> : "Not applicable"}
+                          </td>
+                          <td><button disabled={pending} className={buttonClass} title={`Review ${r.ticker} decision`} aria-label={`Review ${r.ticker} decision`} onClick={() => void reviewSetup(r.ticker)}><ArrowRight size={16} /></button></td>
                           <td>
                             <button
                               className={buttonClass}
                               title={`Data lineage for ${r.ticker}`}
                               aria-label={`Data lineage for ${r.ticker}`}
-                              onClick={() => void inspect(r.dataVersion)}
+                              onClick={() => void inspect(r.decisionId)}
                             >
                               <GitBranch size={16} />
                             </button>
@@ -545,7 +589,7 @@ export default function EvidenceWorkspace({ view }: { view: EvidenceView }) {
                 <Stat label="Holdout access">Reserved</Stat>
               </div>
               <p className="mb-4 text-sm text-slate-400">
-                {data.modelHealth.note}
+                {data.modelHealth.modelVersion}: {data.modelHealth.note}
               </p>
               <div className="overflow-x-auto">
                 <table className="evidence-table">
@@ -697,6 +741,7 @@ export default function EvidenceWorkspace({ view }: { view: EvidenceView }) {
                       <thead>
                         <tr>
                           <th>Stock</th>
+                          <th>Policy / observation</th>
                           <th>Recorded</th>
                           <th>Horizon</th>
                           <th>Planned entry</th>
@@ -717,6 +762,7 @@ export default function EvidenceWorkspace({ view }: { view: EvidenceView }) {
                                 {f.ticker}
                               </Link>
                             </td>
+                            <td className="text-xs text-slate-400">{f.modelVersion}<div className={decisionColor(f.action)}>{f.action}</div></td>
                             <td>
                               {new Date(f.createdAt).toLocaleDateString()}
                             </td>
@@ -782,6 +828,11 @@ export default function EvidenceWorkspace({ view }: { view: EvidenceView }) {
         </>
       )}
 
+      {setup && (
+        <Modal title={`${setup.ticker} decision`} onClose={() => setSetup(null)}>
+          <DecisionDetails row={setup} />
+        </Modal>
+      )}
       {selected && (
         <Modal
           title={`${selected.ticker} / ${selected.horizonDays} sessions`}

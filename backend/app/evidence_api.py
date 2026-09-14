@@ -4,6 +4,7 @@ import json
 import re
 import sqlite3
 import time
+from datetime import datetime, timedelta, timezone
 from typing import Any, Literal, Optional
 from uuid import uuid4
 
@@ -12,6 +13,7 @@ from fastapi.responses import PlainTextResponse
 from pydantic import BaseModel, Field, field_validator
 
 from .services.evidence_data import completed_session, ingest
+from .services.evidence_decisions import DECISION_VERSION, capture_setups, current_decisions, decision_key, evaluate_decisions
 from .services.evidence_research import (
     COSTS, capture_forecasts, model_health, score_forward, snapshot_observations, validate_baselines,
 )
@@ -21,8 +23,9 @@ router = APIRouter(prefix="/api/v1/evidence", tags=["Evidence"])
 
 
 class CommandRequest(BaseModel):
-    command: Literal["refresh", "validate", "learn-forward", "audit"]
+    command: Literal["refresh", "analyze", "validate", "learn-forward", "audit"]
     tickers: list[str] = Field(default_factory=list, max_length=100)
+    useActiveUniverse: bool = False
     topK: int = Field(default=10, ge=1, le=100)
     spreadBps: float = Field(default=COSTS["spreadBps"], ge=0, le=500, allow_inf_nan=False)
     slippageBps: float = Field(default=COSTS["slippageBps"], ge=0, le=500, allow_inf_nan=False)
@@ -59,26 +62,45 @@ def latest_snapshot(store: EvidenceStore) -> Optional[dict]:
     return rows[0] if rows else None
 
 
+def needs_refresh(snapshot: dict, expected: str) -> bool:
+    benchmark = next((q for q in snapshot["symbols"] if q["ticker"] == "SPY"), {})
+    return snapshot["asOf"] != expected or benchmark.get("asOf") != expected
+
+
 def run_command(store: EvidenceStore, job_id: str, request: CommandRequest) -> None:
     start = time.monotonic()
     store.job_update(job_id, "running", "Starting " + request.command)
     try:
         snapshot = latest_snapshot(store)
-        if request.command == "refresh":
-            snapshot = ingest(store, request.tickers, progress=lambda text: store.job_update(job_id, "running", text))
+        refresh = request.command == "refresh" or (
+            request.command == "analyze" and snapshot is not None and needs_refresh(snapshot, completed_session()))
+        if refresh:
+            tickers = request.tickers
+            if request.useActiveUniverse or request.command == "analyze":
+                tickers = snapshot["universe"] if snapshot and snapshot["scope"] == "custom_current_universe" else []
+            snapshot = ingest(store, tickers, progress=lambda text: store.job_update(job_id, "running", text))
             store.job_update(job_id, "running", "Computing stored observations and forward outcomes")
             rows = snapshot_observations(store, snapshot)
             store.put("observations", {"id": snapshot["id"], "createdAt": utc_now(), "rows": rows})
             scoring = score_forward(store, snapshot)
             captured = capture_forecasts(store, snapshot, rows)
+            store.job_update(job_id, "running", "Evaluating stock-specific setups and historical evidence")
+            assessment = evaluate_decisions(store, snapshot)
+            setups = capture_setups(store, snapshot, assessment)
             with store.connect() as db:
                 db.execute("INSERT INTO settings VALUES ('active_snapshot', ?) ON CONFLICT(key) DO UPDATE SET value=excluded.value", (snapshot["id"],))
             result = {"dataVersion": snapshot["id"], "coveragePct": snapshot["coveragePct"],
-                      "observations": len(rows), "forecastsRecorded": captured, **scoring}
+                      "observations": len(rows), "forecastsRecorded": captured, "setupsRecorded": setups, **scoring}
         elif snapshot is None:
             raise ValueError("No stored market data. Refresh the universe first.")
         elif request.command == "learn-forward":
             result = score_forward(store, snapshot)
+        elif request.command == "analyze":
+            store.job_update(job_id, "running", "Evaluating trend, risk, SPY relative strength and pre-holdout diagnostics")
+            assessment = evaluate_decisions(store, snapshot)
+            result = {"dataVersion": snapshot["id"], "decisionVersion": DECISION_VERSION,
+                      "setupsRecorded": capture_setups(store, snapshot, assessment),
+                      "decisions": current_decisions(store, snapshot, completed_session())["counts"]}
         elif request.command == "validate":
             store.job_update(job_id, "running", "Evaluating 25 baseline/horizon combinations outside the holdout")
             result = validate_baselines(store, snapshot, {
@@ -123,16 +145,65 @@ def command(request: CommandRequest, background: BackgroundTasks) -> dict:
     return {"id": key, "status": "queued"}
 
 
+@router.post("/sync")
+def sync_evidence(background: BackgroundTasks) -> dict:
+    """Ensure freshness while the app is open, with one writer and bounded provider retries."""
+    store = EvidenceStore()
+    snapshot = latest_snapshot(store)
+    expected = completed_session()
+    now = datetime.now(timezone.utc)
+    jobs = store.jobs()
+    base = {"dataVersion": snapshot["id"] if snapshot else None, "expectedSession": expected,
+            "asOf": snapshot["asOf"] if snapshot else None, "retryAfterSeconds": 60,
+            "jobRevision": f"{jobs[0]['id']}:{jobs[0]['status']}" if jobs else "none"}
+    active = next((j for j in jobs if j["status"] in ("queued", "running")
+                   and datetime.fromisoformat(j["updated_at"]) > now - timedelta(hours=1)), None)
+    if active:
+        return {**base, "status": "running", "id": active["id"], "detail": active["detail"], "retryAfterSeconds": 2}
+    if snapshot is None:
+        return {**base, "status": "empty", "detail": "Select a universe in Data Health to begin"}
+    refresh = needs_refresh(snapshot, expected)
+    with store.connect() as db:
+        missing_assessment = db.execute("SELECT 1 FROM records WHERE kind='decisions' AND id=?",
+                                        (decision_key(snapshot["id"]),)).fetchone() is None
+    if not refresh and not missing_assessment:
+        return {**base, "status": "current", "detail": "Latest completed-session decisions are loaded"}
+    # Multiple tabs, failed providers and delayed EOD bars must not launch repeated bulk downloads.
+    recent = next((j for j in jobs if j["command"] in ("refresh", "analyze") and j["status"] in ("completed", "failed")
+                   and datetime.fromisoformat(j["updated_at"]) > now - timedelta(minutes=15)
+                   and (j["status"] == "failed" or refresh)), None)
+    if recent:
+        remaining = max(1, int((datetime.fromisoformat(recent["updated_at"]) + timedelta(minutes=15) - now).total_seconds()))
+        return {**base, "status": "cooldown", "retryAfterSeconds": remaining,
+                "detail": "Latest-session data is still unavailable after the last attempt. Automatic retry is paused; manual refresh is available."}
+    request = CommandRequest(command="refresh" if refresh else "analyze", useActiveUniverse=True)
+    try:
+        key = create_job(store, request)
+    except HTTPException as exc:
+        if exc.status_code != 409:
+            raise
+        return {**base, "status": "running", "detail": "Another window is updating evidence", "retryAfterSeconds": 2}
+    background.add_task(run_command, store, key, request)
+    return {**base, "id": key, "status": "running", "detail": "Refreshing prices and decisions" if refresh else "Evaluating stored prices",
+            "retryAfterSeconds": 2}
+
+
 def overview(store: EvidenceStore) -> dict:
     snapshot = latest_snapshot(store)
     expected = completed_session()
     data_health = {"status": "empty", "expectedSession": expected, "snapshot": None}
-    rows = []
     if snapshot:
         stale = snapshot["asOf"] != expected
         data_health = {"status": "stale" if stale else snapshot["status"], "expectedSession": expected, "snapshot": snapshot}
-        observations = store.get("observations", snapshot["id"])
-        rows = observations["rows"] if observations else []
+    decisions = current_decisions(store, snapshot, expected)
+    # Keep the scanner payload small; full checks and scenarios are available on the ticker endpoint.
+    today = []
+    for row in decisions["rows"]:
+        summary = {k: row[k] for k in ("ticker", "name", "sector", "price", "rank", "asOf", "dataVersion",
+                                      "action", "reason", "decisionId", "relativeStrengthPct")}
+        summary["history"] = {k: row["history"][k] for k in ("status", "samples", "netExcessPct")} if row["history"] else None
+        summary["plan"] = {k: row["plan"][k] for k in ("entryLow", "entryHigh", "stop", "target2")} if row["plan"] else None
+        today.append(summary)
     trials = store.list("trial", 100)
     datasets: dict[str, dict] = {}
     trials_brief = []
@@ -144,10 +215,9 @@ def overview(store: EvidenceStore) -> dict:
                                  "asOf": source.get("asOf"), "id": version}
         trials_brief.append({**{k: v for k, v in trial.items() if k != "periods"}, "dataset": datasets[version]})
     return {
-        "asOf": utc_now(), "action": "NO TRADE", "mode": "research",
-        "reasons": ["No model has passed the promotion requirements",
-                    "Historical membership, calibration and multiple-testing evidence are incomplete"],
-        "today": rows, "dataHealth": data_health, "modelHealth": model_health(store),
+        "asOf": utc_now(), "action": "PAPER RESEARCH", "tradeAction": "NO TRADE", "mode": "research",
+        "reasons": decisions["liveBlockers"], "decisions": {k: v for k, v in decisions.items() if k != "rows"},
+        "today": today, "dataHealth": data_health, "modelHealth": model_health(store, DECISION_VERSION),
         "jobs": store.jobs(), "trials": trials_brief, "trialCount": store.count("trial"),
         "holdoutStart": store.setting("holdout_start"), "holdoutTouched": False,
         "costAssumptions": COSTS,
@@ -223,11 +293,13 @@ def ticker_evidence(ticker: str) -> dict:
     ticker = ticker.upper().replace(".", "-")
     store = EvidenceStore()
     snapshot = latest_snapshot(store)
-    observations = store.get("observations", snapshot["id"]) if snapshot else None
-    row = next((r for r in observations["rows"] if r["ticker"] == ticker), None) if observations else None
+    decisions = current_decisions(store, snapshot, completed_session())
+    row = next((r for r in decisions["rows"] if r["ticker"] == ticker), None)
     quality = next((q for q in snapshot["symbols"] if q["ticker"] == ticker), None) if snapshot else None
     stale = snapshot is None or snapshot["asOf"] != completed_session()
-    return {"ticker": ticker, "action": "NO TRADE", "observation": row, "dataQuality": quality,
+    reason = row["reason"] if row else "No decision available for this ticker; load its universe and evaluate setups"
+    return {"ticker": ticker, "action": row["action"] if row else "DATA BLOCKED", "tradeAction": "NO TRADE",
+            "observation": row, "dataQuality": quality,
             "stale": stale, "probability": None, "calibration": None,
-            "reasons": ["No promoted model or calibrated probability", "Options require dated chain quotes and a validated forecast"],
+            "reasons": [reason, *decisions["liveBlockers"]],
             "options": {"action": "NO TRADE", "contracts": [], "missing": ["Chain quotes", "Greeks", "Liquidity", "Forecast distribution"]}}

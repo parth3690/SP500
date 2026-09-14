@@ -256,8 +256,11 @@ def validate_baselines(store: EvidenceStore, snapshot: dict[str, Any], costs: di
             "holdoutTouched": False, "verdict": "INCONCLUSIVE"}
 
 
-def model_health(store: EvidenceStore) -> dict[str, Any]:
-    outcomes = store.list("outcome", 1000000)
+def model_health(store: EvidenceStore, model_version: str = MODEL_VERSION) -> dict[str, Any]:
+    forecasts = store.list("forecast", 1000000)
+    selected = [f for f in forecasts if f.get("modelVersion", MODEL_VERSION) == model_version]
+    ids = {f["id"] for f in selected}
+    outcomes = [o for o in store.list("outcome", 1000000) if o["forecastId"] in ids]
     by_horizon = []
     for horizon in HORIZONS:
         rows = [o for o in outcomes if o["horizonDays"] == horizon]
@@ -276,7 +279,8 @@ def model_health(store: EvidenceStore) -> dict[str, Any]:
                            "netExcessPct": round(float(np.mean(blocks)), 4) if blocks else None,
                            "hitRatePct": round(100 * hits / len(blocks), 2) if blocks else None,
                            "hitRateInterval": wilson(hits, len(blocks)), "brierScore": None, "calibration": None})
-    return {"forecastCount": store.count("forecast"), "scoredCount": len(outcomes),
-            "pendingCount": store.count("forecast") - len(outcomes), "horizons": by_horizon,
+    return {"forecastCount": len(selected), "scoredCount": len(outcomes),
+            "pendingCount": len(selected) - len(outcomes), "horizons": by_horizon,
+            "modelVersion": model_version, "allModelForecastCount": len(forecasts),
             "promotedModels": 0, "status": "collecting_evidence", "mode": "shadow",
-            "note": "Shadow observations are not trades. Probabilities and calibration are unavailable until a model is validated."}
+            "note": "Forward results are grouped by policy version. Shadow direction outcomes are not trades or stop/target fills. Probabilities and calibration remain unavailable."}

@@ -1,10 +1,12 @@
 "use client";
 
-import { useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import Link from "next/link";
+import { RefreshCw } from "lucide-react";
+import DecisionDetails from "@/components/DecisionDetails";
+import { useEvidenceSync } from "@/lib/useEvidenceSync";
 import {
   evidenceRequest,
-  pct,
   type Observation,
   type Quality,
 } from "@/lib/evidence";
@@ -20,42 +22,45 @@ type TickerEvidenceData = {
 export default function TickerEvidence({ ticker }: { ticker: string }) {
   const [data, setData] = useState<TickerEvidenceData | null>(null);
   const [error, setError] = useState("");
+  const request = useRef(0);
+  const load = useCallback(async () => {
+    const id = ++request.current;
+    try {
+      const result = await evidenceRequest<TickerEvidenceData>(`/ticker/${encodeURIComponent(ticker)}`);
+      if (id === request.current) {
+        setData(result);
+        setError("");
+      }
+    } catch {
+      if (id === request.current) setError("Stored evidence is unavailable");
+    }
+  }, [ticker]);
+  const sync = useEvidenceSync(load);
   useEffect(() => {
-    let cancelled = false;
     setData(null);
     setError("");
-    evidenceRequest<TickerEvidenceData>(`/ticker/${encodeURIComponent(ticker)}`)
-      .then((result) => {
-        if (!cancelled) setData(result);
-      })
-      .catch(() => {
-        if (!cancelled) setError("Stored evidence is unavailable");
-      });
-    return () => {
-      cancelled = true;
-    };
-  }, [ticker]);
+    void load();
+    return () => { request.current += 1; };
+  }, [load]);
   return (
     <section className="mt-5 border-y border-slate-700 py-5">
       <div className="flex flex-wrap items-center justify-between gap-3">
-        <h2 className="text-base font-semibold">Forecast evidence</h2>
-        <strong className="text-sm text-amber-300">NO TRADE</strong>
+        <h2 className="text-base font-semibold">Decision evidence</h2>
+        <button disabled={sync.busy} onClick={() => void sync.refresh()} title="Refresh decision data" aria-label="Refresh decision data"
+          className="rounded-md border border-slate-700 p-2 text-slate-300 hover:bg-slate-800 disabled:opacity-50">
+          <RefreshCw size={16} className={sync.busy ? "animate-spin" : ""} />
+        </button>
       </div>
-      <p className="mt-2 text-sm text-slate-400">
+      {(error || sync.error) && <p role="alert" className="mt-2 text-sm text-rose-300">{error || sync.error}</p>}
+      {sync.state && ["running", "cooldown"].includes(sync.state.status) && (
+        <p role="status" className="mt-2 text-sm text-amber-300">{sync.state.detail}</p>
+      )}
+      {!data?.observation && <p className="mt-2 text-sm text-slate-400">
         {error ||
           (data ? data.reasons.join(". ") + "." : "Loading stored evidence...")}
-      </p>
+      </p>}
       {data?.observation && (
-        <div className="mt-3 flex flex-wrap gap-x-6 gap-y-2 text-sm">
-          <span>
-            Snapshot: {data.observation.asOf}
-            {data.stale ? " (stale)" : ""}
-          </span>
-          <span>
-            12-1 momentum: {pct(data.observation.features.momentum_12_1 * 100)}
-          </span>
-          <span>Rank: {data.observation.rank}</span>
-        </div>
+        <div className="mt-4"><DecisionDetails row={data.observation} /></div>
       )}
       {data && !data.observation && (
         <p className="mt-2 text-sm text-slate-400">

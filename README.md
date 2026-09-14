@@ -7,20 +7,28 @@ This project is a research and decision-support tool. It is not financial advice
 ## Evidence Workspace
 
 The default screen is now **Today**, backed by stored data and an immutable shadow journal.
-This is the first implementation of the rebuild, not a validated trading system. The new workspace
-shows **NO TRADE** while membership, calibration and model-promotion evidence are incomplete.
+This is an evidence-research implementation, not a validated trading system. Stock-specific
+**LONG SETUP / WATCH / WAIT / AVOID / DATA BLOCKED** decisions replace the blanket no-trade display.
+Qualifying setups include paper entry/stop/target scenarios. Live trade approval is still withheld
+while validation, dated events and executable quotes are incomplete.
 
 | Page | Current behavior |
 | --- | --- |
-| Today | Stored baseline observations ranked by 12-1 momentum, raw close, feature values, data timestamp and lineage. |
+| Today | Stock-specific trend/risk decisions, risk-adjusted 63-session relative strength vs SPY, historical setup diagnostics after costs, paper entry plans, filters and lineage. Evaluate setups reuses stored data without a provider fetch. |
 | Data Health | Refresh current S&P 500 or up to 100 custom stocks; inspect completeness, gaps, invalid bars, stale data and command history. |
-| Model Health | Forward results by 1/5/10/21/63 sessions; run 25 baseline/horizon diagnostics with explicit costs; inspect and export immutable reports. |
+| Model Health | Forward results isolated to the current policy version (new setups use 21 sessions); run 25 baseline/horizon diagnostics with explicit costs; inspect and export immutable reports. |
 | Portfolio & Journal | Server-side shadow observations, planned entry/maturity, realized net excess versus SPY, thesis notes and forecast lineage. No broker positions. |
-| Research | Existing ticker charts and fundamentals plus an evidence/NO TRADE section. The six-formula pass/fail checklist was removed. |
+| Research | Existing ticker charts and fundamentals plus the same stock decision, passed/failed checks, paper scenario, diagnostic and data timestamp shown on Today. |
 
 Data uses append-only SQLite price revisions, pinned snapshots, forecast/outcome records, experiment
 parameters and graph edges. New read endpoints make no upstream market-data calls. A refresh runs
 in a background job, scores matured observations, and records new eligible shadow hypotheses.
+While Today or a ticker research page is open, a small POST freshness check loads missing completed-session
+data and recomputes decisions when necessary. It preserves the active custom universe or S&P membership
+mode, shares one job across browser windows, pauses polling in hidden tabs, and backs off 15 minutes after
+failed or delayed-data attempts. An empty store still requires a universe to be selected in Data Health.
+The refresh icon fetches market data, not merely cached results. Evaluate setups also refreshes stale
+prices before analysis. Manual refresh can retry immediately; genuine quality failures remain blocked.
 No nightly schedule or model retraining has been enabled. Missing prices never become zero returns.
 
 Diagnostics are fixed-rule, non-overlapping, next-open-to-Hth-close comparisons. Current-universe
@@ -37,6 +45,7 @@ Run from `backend` after installing `requirements.txt`:
 
 ```bash
 .venv/bin/python -m app.evidence_worker refresh --tickers AAPL,MSFT,NVDA
+.venv/bin/python -m app.evidence_worker analyze
 .venv/bin/python -m app.evidence_worker validate
 .venv/bin/python -m app.evidence_worker learn-forward
 .venv/bin/python -m app.evidence_worker audit
@@ -46,10 +55,37 @@ Omit `--tickers` on refresh for the current S&P 500. That universe is **not** hi
 The local database defaults to `backend/data/evidence.sqlite3` (gitignored); `EVIDENCE_DB_PATH`
 overrides it. Back up this file for journals and immutable experiment history.
 
-New endpoints: `GET /api/v1/evidence`, `POST /api/v1/evidence/commands`,
+New endpoints: `GET /api/v1/evidence`, `POST /api/v1/evidence/commands`, `POST /api/v1/evidence/sync`,
 `GET/POST /api/v1/evidence/journal`, `GET /api/v1/evidence/ticker/{ticker}`,
 `GET /api/v1/evidence/trials/{id}`, and `GET /api/v1/evidence/lineage/{id}`.
 Append `?format=markdown` to a trial URL for a Markdown report; JSON is the default.
+
+### Decision policy
+
+`relative-trend-setups-v1` is a fixed, long-only research rule, not an LLM prediction or calibrated alpha model.
+It requires price >= $5, 20-session average dollar volume >= $5m, annualized 63-session volatility <= 80%,
+daily ATR <= 6%, positive 12-1 momentum and 63-session relative strength vs SPY, price above a rising
+50-day average with the 50-day above the 200-day, and extension <= 2.5 ATR above the 20-day average.
+A bearish SPY regime pauses new long setups. Weak price/liquidity/risk readings are AVOID, not short-sale advice.
+Eligible stocks rank by 63-session excess return divided by annualized volatility (10% denominator floor).
+
+Per-stock historical diagnostics apply the same technical rule on a fixed non-overlapping 21-session grid,
+enter at the next adjusted open and exit at the 21st adjusted close, deducting 25 bps round-trip costs.
+The reserved holdout is removed before eligibility/return calculations. Fewer than 20 observations is
+UNPROVEN; SUPPORTIVE requires positive net return and positive excess in both chronological halves;
+WEAK evidence (nonpositive overall net return or excess with >=20 observations) downgrades a current setup
+to WATCH. These are descriptive research labels, not significance tests or model promotion.
+
+Paper targets are 1R/2R scenarios after estimated costs, calculated from the entry ceiling and an ATR-based
+stop, not predicted prices. Skip an open outside the entry range and verify fresh quotes/earnings separately.
+Stop execution can differ from its reference price, especially across gaps. See [FINRA stop-order risks](https://www.finra.org/investors/insights/stop-orders-factors-consider-during-volatile-markets).
+Diagnostics and forward observations measure unconditional next-open/horizon-close direction, **not** the
+conditional entry/stop/target scenario, broker fills, or realized portfolio performance.
+
+Assessments are immutable and versioned. Stale data blocks decisions and removes entry plans at read time.
+Refresh recomputes the policy; Evaluate setups reuses fresh data or first refreshes a stale active universe. Up to 20 qualifying setups per
+session are recorded as new-policy shadow observations, without backdating or mixing old-policy performance.
+No probabilities, historical membership verification, automatic live orders or options quotes are fabricated.
 
 ## Legacy Market Tools
 
@@ -353,12 +389,19 @@ npm run dev -- -p 3001
 
 ## Testing
 
+### Nightly Regression Suite
+
+```bash
+backend/.venv/bin/python scripts/nightly.py
+```
+
+Runs backend regressions, an isolated production build, and desktop/mobile browser workflows. Reports and failure traces are saved under `.nightly-reports/`; production data and running servers are untouched. See [Nightly Testing](docs/NIGHTLY_TESTING.md) for setup, coverage limits, and the bounded nightly repair policy.
+
 ### Backend
 
 ```bash
 cd backend
-source .venv/bin/activate
-pytest
+.venv/bin/python -m unittest discover -s tests -v
 ```
 
 ### Frontend
