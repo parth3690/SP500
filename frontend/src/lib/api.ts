@@ -1,6 +1,24 @@
 import type { MoversResponse, CrossoversResponse, OversoldResponse, OverboughtResponse, WeeklyMaWatchResponse, ResearchData, MultibaggerResponse, MarketConditionsFetchResponse, AlphaCandidatesResponse, AgentBotRunResponse, InstitutionalScannerResponse } from "@/lib/types";
 
 const DEFAULT_BASE_URL = "http://localhost:8000";
+export type Market = "sp500" | "nasdaq100" | "custom";
+export type DashboardScope = { market?: Market; tickers?: string[]; signal?: AbortSignal };
+
+function dashboardUrl(path: string, scope?: DashboardScope): URL {
+  const url = new URL(`${apiBaseUrl()}${path}`);
+  if (scope?.market) url.searchParams.set("market", scope.market);
+  if (scope?.tickers?.length) url.searchParams.set("tickers", scope.tickers.join(","));
+  return url;
+}
+
+export async function fetchConstituents(signal?: AbortSignal, scope?: DashboardScope & { refresh?: boolean }): Promise<import("@/lib/types").Constituent[]> {
+  const url = dashboardUrl("/api/constituents", scope);
+  if (scope?.refresh) url.searchParams.set("refresh", "true");
+  const response = await fetch(url, { cache: "no-store", signal });
+  const text = await response.text();
+  if (!response.ok) throw apiError(text, response.status);
+  return parseJson(text, response.status);
+}
 
 export function apiBaseUrl(): string {
   return process.env.NEXT_PUBLIC_API_BASE_URL?.replace(/\/$/, "") ?? DEFAULT_BASE_URL;
@@ -24,8 +42,8 @@ function apiError(text: string, status: number): Error {
   return new Error(text || `API error ${status}`);
 }
 
-async function fetchApi(url: string): Promise<string> {
-  const res = await fetch(url, { cache: "no-store" });
+async function fetchApi(url: string, signal?: AbortSignal): Promise<string> {
+  const res = await fetch(url, { cache: "no-store", signal });
   const text = await res.text().catch(() => "");
   if (!res.ok) {
     throw apiError(text, res.status);
@@ -47,102 +65,95 @@ async function fetchApiJson(url: string, body: unknown): Promise<string> {
   return text;
 }
 
-export async function fetchMovers(params: {
+export async function fetchMovers(params: DashboardScope & {
   start: string;
   end: string;
   limit: number;
   includeAll: boolean;
   refresh?: boolean;
 }): Promise<MoversResponse> {
-  const base = apiBaseUrl();
-  const url = new URL(`${base}/api/movers`);
+  const url = dashboardUrl("/api/movers", params);
   url.searchParams.set("start", params.start);
   url.searchParams.set("end", params.end);
   url.searchParams.set("limit", String(params.limit));
   url.searchParams.set("includeAll", String(params.includeAll));
   if (params.refresh === true) url.searchParams.set("refresh", "true");
 
-  const text = await fetchApi(url.toString());
+  const text = await fetchApi(url.toString(), params.signal);
   return parseJson<MoversResponse>(text, 200);
 }
 
-export async function fetchCrossovers(params?: {
+export async function fetchCrossovers(params?: DashboardScope & {
   threshold?: number;
   refresh?: boolean;
 }): Promise<CrossoversResponse> {
-  const base = apiBaseUrl();
-  const url = new URL(`${base}/api/crossovers`);
+  const url = dashboardUrl("/api/crossovers", params);
   if (params?.threshold != null) url.searchParams.set("threshold", String(params.threshold));
   if (params?.refresh === true) url.searchParams.set("refresh", "true");
 
-  const text = await fetchApi(url.toString());
+  const text = await fetchApi(url.toString(), params?.signal);
   return parseJson<CrossoversResponse>(text, 200);
 }
 
-export async function fetchWeeklyMaWatch(params?: {
+export async function fetchWeeklyMaWatch(params?: DashboardScope & {
   length?: number;
   nearPct?: number;
   refresh?: boolean;
 }): Promise<WeeklyMaWatchResponse> {
-  const base = apiBaseUrl();
-  const url = new URL(`${base}/api/weekly-ma-watch`);
+  const url = dashboardUrl("/api/weekly-ma-watch", params);
   if (params?.length != null) url.searchParams.set("length", String(params.length));
   if (params?.nearPct != null) url.searchParams.set("nearPct", String(params.nearPct));
   if (params?.refresh === true) url.searchParams.set("refresh", "true");
 
-  const text = await fetchApi(url.toString());
+  const text = await fetchApi(url.toString(), params?.signal);
   return parseJson<WeeklyMaWatchResponse>(text, 200);
 }
 
-export async function fetchOversold(params?: {
+export async function fetchOversold(params?: DashboardScope & {
   threshold?: number;
   refresh?: boolean;
 }): Promise<OversoldResponse> {
-  const base = apiBaseUrl();
-  const url = new URL(`${base}/api/rsi-oversold`);
+  const url = dashboardUrl("/api/rsi-oversold", params);
   if (params?.threshold != null) url.searchParams.set("threshold", String(params.threshold));
   if (params?.refresh === true) url.searchParams.set("refresh", "true");
 
-  const text = await fetchApi(url.toString());
+  const text = await fetchApi(url.toString(), params?.signal);
   return parseJson<OversoldResponse>(text, 200);
 }
 
-export async function fetchOverbought(params?: {
+export async function fetchOverbought(params?: DashboardScope & {
   threshold?: number;
   refresh?: boolean;
 }): Promise<OverboughtResponse> {
-  const base = apiBaseUrl();
-  const url = new URL(`${base}/api/rsi-overbought`);
+  const url = dashboardUrl("/api/rsi-overbought", params);
   if (params?.threshold != null) url.searchParams.set("threshold", String(params.threshold));
   if (params?.refresh === true) url.searchParams.set("refresh", "true");
 
-  const text = await fetchApi(url.toString());
+  const text = await fetchApi(url.toString(), params?.signal);
   return parseJson<OverboughtResponse>(text, 200);
 }
 
-export async function fetchDailyOversold(params?: {
+export async function fetchDailyOversold(params?: DashboardScope & {
   threshold?: number;
   refresh?: boolean;
 }): Promise<OversoldResponse> {
-  const base = apiBaseUrl();
-  const url = new URL(`${base}/api/rsi-daily-oversold`);
+  const url = dashboardUrl("/api/rsi-daily-oversold", params);
   if (params?.threshold != null) url.searchParams.set("threshold", String(params.threshold));
   if (params?.refresh === true) url.searchParams.set("refresh", "true");
 
-  const text = await fetchApi(url.toString());
+  const text = await fetchApi(url.toString(), params?.signal);
   return parseJson<OversoldResponse>(text, 200);
 }
 
-export async function fetchDailyOverbought(params?: {
+export async function fetchDailyOverbought(params?: DashboardScope & {
   threshold?: number;
   refresh?: boolean;
 }): Promise<OverboughtResponse> {
-  const base = apiBaseUrl();
-  const url = new URL(`${base}/api/rsi-daily-overbought`);
+  const url = dashboardUrl("/api/rsi-daily-overbought", params);
   if (params?.threshold != null) url.searchParams.set("threshold", String(params.threshold));
   if (params?.refresh === true) url.searchParams.set("refresh", "true");
 
-  const text = await fetchApi(url.toString());
+  const text = await fetchApi(url.toString(), params?.signal);
   return parseJson<OverboughtResponse>(text, 200);
 }
 

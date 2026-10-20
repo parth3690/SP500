@@ -665,11 +665,15 @@ def _third_friday(year: int, month: int) -> date:
 def _next_monthly_expiry(days_out: int = 45, *, as_of: Optional[date] = None) -> str:
     reference = as_of or date.today()
     target = reference + timedelta(days=days_out)
+    # Early-month targets can be closer to the previous month's expiry.
+    previous_year = target.year - (1 if target.month == 1 else 0)
+    previous_month = 12 if target.month == 1 else target.month - 1
+    previous = _third_friday(previous_year, previous_month)
     current = _third_friday(target.year, target.month)
     next_year = target.year + (1 if target.month == 12 else 0)
     next_month = 1 if target.month == 12 else target.month + 1
     following = _third_friday(next_year, next_month)
-    candidates = [expiry for expiry in (current, following) if expiry > reference + timedelta(days=7)]
+    candidates = [expiry for expiry in (previous, current, following) if expiry > reference + timedelta(days=7)]
     expiry = min(candidates, key=lambda value: abs((value - target).days))
     return expiry.isoformat()
 
@@ -783,8 +787,9 @@ def _trade_plan(row: dict[str, Any]) -> dict[str, Any]:
         is_premium_sell = "credit spread" in option_strategy.lower() or "cash-secured put" in option_strategy.lower()
         option_category = "Premium 30D" if is_premium_sell else "Directional"
         target_dte = PREMIUM_SELL_DTE if is_premium_sell else DIRECTIONAL_OPTION_DTE
-        option_expiry = _next_monthly_expiry(target_dte)
-        option_dte = (date.fromisoformat(option_expiry) - date.today()).days
+        reference = date.today()
+        option_expiry = _next_monthly_expiry(target_dte, as_of=reference)
+        option_dte = (date.fromisoformat(option_expiry) - reference).days
         option_iv_gate = "pass" if premium_iv_ok else "below_50"
         option_rules = [
             "Use about 30 DTE for short-premium theta edge.",

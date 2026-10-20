@@ -230,14 +230,18 @@ def evidence_overview() -> dict:
 
 
 @router.get("/journal")
-def journal(limit: int = Query(100, ge=1, le=1000), offset: int = Query(0, ge=0)) -> dict:
+def journal(limit: int = Query(100, ge=1, le=1000), offset: int = Query(0, ge=0), ticker: Optional[str] = Query(None, pattern=r"^[A-Za-z][A-Za-z0-9.-]{0,9}$")) -> dict:
     store = EvidenceStore()
+    ticker = ticker.upper().replace(".", "-") if ticker else None
+    clause = " AND json_extract(payload, '$.ticker')=?" if ticker else ""
+    values = (ticker,) if ticker else ()
     with store.connect() as db:
-        records = db.execute("SELECT payload FROM records WHERE kind='forecast' ORDER BY created_at DESC, rowid DESC LIMIT ? OFFSET ?",
-                             (limit, offset)).fetchall()
+        records = db.execute("SELECT payload FROM records WHERE kind='forecast'" + clause + " ORDER BY created_at DESC, rowid DESC LIMIT ? OFFSET ?",
+                             (*values, limit, offset)).fetchall()
+        total = db.execute("SELECT COUNT(*) FROM records WHERE kind='forecast'" + clause, values).fetchone()[0]
     forecasts = [json.loads(r[0]) for r in records]
     notes = store.list("note", 100000)
-    return {"total": store.count("forecast"), "rows": [
+    return {"total": total, "rows": [
         {**f, "outcome": store.get("outcome", f["id"]), "notes": [n for n in notes if n["forecastId"] == f["id"]]}
         for f in forecasts
     ]}

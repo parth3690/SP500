@@ -61,3 +61,43 @@ decisions were inferred from the prompt's unfilled placeholders.
 - Keep scenario risk levels distinct from unconditional forward direction outcomes. The proposed entry band/stops/targets have not been execution-backtested.
 - Withhold stale/bad-data scenarios; do not substitute options when chain/forecast inputs are missing.
 - Isolate new-policy forward metrics from the previous momentum baseline. Retain all earlier ledger records.
+
+## ADR 009: Three primary pages, shared market views (2026-10-14)
+
+- Group S&P 500 and Nasdaq-100 under Markets; expose Custom Lists and Stock Research as the other two primary pages. Keep older tools and reports reachable under More.
+- Use Nasdaq-100/QQQ scope, explicitly not all Nasdaq listings or the Nasdaq Composite. Source current membership from the public constituent table; display its ICB classification and source limitation.
+- Reuse dashboard calculations and APIs across universes. Cache identities include membership, and raw price reuse requires the same symbols. Never substitute another universe when data fails.
+- Put list dashboards, rankings and alerts behind one list selection. Retain the existing browser storage key, empty lists, 100-symbol cap and per-list alert history. The journal remains global and labeled accordingly.
+- Keep the evidence engine's active universe independent. Indicator views are descriptive, not new forecasts, and current-membership range returns are not historical index backtests.
+- Add no runtime dependencies, new market endpoints, or automatic background scans. Preserve existing routes while testing the consolidated workflows on desktop and mobile.
+
+## ADR 010: Source-backed 13F research, not copy-trading signals (2026-10-15)
+
+- Add Fund Filings under Stock Research, keeping three primary navigation entries. Use the user's 25-manager shortlist plus VARA, but do not publish their unverified figures as data.
+- Treat a CIK as a reporting-manager identity, not a specific vehicle or investment style. Load report values from complete SEC submissions with cover-page reconciliation and stored source lineage.
+- Preserve non-option, call and put positions separately; option reported value is not premium, true exposure or capital at risk. Avoid invented ticker/CUSIP mappings and contract details.
+- Display amendments and notices separately. Additional-holdings amendments are not eligible for the whole-report size filter. Do not infer quarter-over-quarter transactions without a complete, comparable reporting basis.
+- Keep a failed refresh visible, retaining previously loaded reports with their original timestamps. Imports are unauthenticated and cannot overwrite SEC downloads. Reject conflicting metadata rather than silently trusting an imported cover.
+- Use on-demand requests, an identifying SEC contact header, serialized fair-access throttling, bounded documents and archive-error backoff. Never bypass an upstream access denial or seed sample holdings into live storage.
+
+## ADR 011: Independent research terminal over shared evidence (2026-10-19)
+
+- Add the explicitly requested Research Terminal top-level entry. Keep existing Markets, Lists, Research and all legacy routes runnable. Six internal sections consolidate the reference platform's many modes rather than copying its page/score count.
+- Reuse stored price snapshots, existing relative-strength ranks/setup checks, shared indicators, fundamentals adapter, 13F store, journal, health and refresh jobs. Do not consume AION credentials, vendor outputs or proprietary models.
+- Put source/method/interpretation/validation/dependency Info in every module. Explain adjusted chart prices versus raw daily header prices, unknown fundamental publication times and fixed 21-session paper policy versus configurable historical-study horizons.
+- Build an independent descriptive History Lab first: five first-entry rules, next-open outcomes, assumed costs, baseline comparison, non-overlap counts, complete-month seasonality and NumPy block-bootstrap illustration. Exclude holdout before labels/fitting, preserve failed requests and pin reproducible artifacts. No claimed probability or forecast from historical occurrence rates or simulated quantiles.
+- Keep immutable forecast/outcome records separate from recalculated studies. Do not expose an uncaptured paper setup as a recorded idea. No model promotion, trading execution or vendor-replica scoring is authorized by this feature.
+- Expose concrete unavailable states for option chains/Greeks, IV history, TRF prints, Form 4, historical statements/estimates and intraday feeds. These require source rights, accurate clocks, cost models and validation, not placeholder numbers.
+- Extend the existing journal endpoint with a ticker filter; add five terminal endpoints, one route and zero dependencies. Current browser watchlists remain local, not falsely described as server-synced portfolios.
+
+## ADR 012: Complete independent terminal workflows without invented entitlements (2026-10-19)
+
+- Expand the existing route to seven internal sections, 19 HTTP operations, and no runtime dependencies. Keep all existing routes and servers intact; use separate loopback preview ports when a running backend cannot reload.
+- Implement 43 independent causal setup definitions with explicit parameters, formulas, examples and event/state policy. This is not a reproduction of undisclosed vendor formulas. All rules remain descriptive research features.
+- Add exact-session cross-asset outcomes, conservative non-overlapping normalized path matching, calendar exclusions/half-months/annual paths and a fixed-rule feed. Exclude the reserved holdout before any fit/selection/labels and retain trial manifests and failures. No simulated spread or occurrence rate becomes a probability.
+- Reuse canonical features for breadth/rotation; bound historical reads and cache immutable reconstructions. Do not reconstruct weighted history without effective weights/membership.
+- Add explicit public-chain captures and quarterly provider captures on command. Separate capture time, unknown source availability and last trade time. Never turn OI differences into signed dealer flow. Record earnings estimate capture changes without claiming announcement-time revision history.
+- High-IV credit/low-IV debit filters and simple bounded payoff scenarios are research only. Unknown quote/OI/spot clocks, adjustment/event data, costs and calibration block all trading eligibility. No naked-call risk suggestion.
+- Persist personal workspace revisions transactionally and preserve browser lists unless explicitly copied. Deduplicate condition observations from existing alert functions; acknowledgement is a separate idempotent action and reading does not mark seen.
+- Keep manual Form 4 XML clearly unauthenticated. Reject entities/DTD/oversize/malformed inputs and retain raw source hashes. Missing SEC contact/access and licensed TRF tape remain explicit external gates.
+- Preserve the five credential-free reference documents and maintain an exhaustive module/rule/desk coverage matrix. Do not describe source-dependent or evidence-blocked functionality as fully live or validated.

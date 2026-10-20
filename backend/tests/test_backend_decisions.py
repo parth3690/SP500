@@ -1,7 +1,8 @@
 from __future__ import annotations
 
 import unittest
-from datetime import date, datetime, timezone
+import calendar
+from datetime import date, datetime, timedelta, timezone
 from unittest.mock import patch
 
 import numpy as np
@@ -169,10 +170,15 @@ class TradeDirectionTests(unittest.TestCase):
             "volatility20d": 55.0,
             "betaVsSpy": 1.0,
         }
-        plan = _trade_plan(row)
+        with patch("app.services.alpha.date", wraps=date) as clock:
+            clock.today.return_value = date(2026, 9, 17)
+            plan = _trade_plan(row)
+            clock.today.assert_called_once()
         self.assertEqual(plan["action"], "BUY")
         self.assertEqual(plan["optionStrategy"], "Bull put credit spread")
         self.assertEqual(plan["optionCategory"], "Premium 30D")
+        self.assertEqual(plan["optionExpiry"], "2026-10-16")
+        self.assertEqual(plan["optionDte"], 29)
         self.assertLessEqual(abs(plan["optionDte"] - 30), 18)
         self.assertEqual(plan["optionIvGate"], "pass")
         self.assertEqual(plan["optionIvProxy"], 55.0)
@@ -191,10 +197,15 @@ class TradeDirectionTests(unittest.TestCase):
             "volatility20d": 25.0,
             "betaVsSpy": 1.0,
         }
-        plan = _trade_plan(row)
+        with patch("app.services.alpha.date", wraps=date) as clock:
+            clock.today.return_value = date(2026, 9, 17)
+            plan = _trade_plan(row)
+            clock.today.assert_called_once()
         self.assertEqual(plan["action"], "BUY")
         self.assertEqual(plan["optionStrategy"], "Long call")
         self.assertEqual(plan["optionCategory"], "Directional")
+        self.assertEqual(plan["optionExpiry"], "2026-10-16")
+        self.assertEqual(plan["optionDte"], 29)
         self.assertLessEqual(abs(plan["optionDte"] - 45), 18)
         self.assertEqual(plan["optionIvGate"], "below_50")
         self.assertNotEqual(plan["optionCategory"], "Premium 30D")
@@ -244,6 +255,37 @@ class TradeDirectionTests(unittest.TestCase):
             _next_monthly_expiry(45, as_of=date(2026, 9, 5)),
             "2026-10-16",
         )
+
+    def test_monthly_option_expiry_can_precede_target_month(self) -> None:
+        for reference, days_out, expected in [
+            (date(2026, 9, 17), 45, "2026-10-16"),
+            (date(2027, 11, 18), 45, "2027-12-17"),
+            (date(2026, 12, 2), 30, "2026-12-18"),
+        ]:
+            with self.subTest(reference=reference, days_out=days_out):
+                self.assertEqual(_next_monthly_expiry(days_out, as_of=reference), expected)
+
+    def test_monthly_option_expiry_preserves_seven_day_minimum(self) -> None:
+        self.assertEqual(_next_monthly_expiry(7, as_of=date(2026, 9, 10)), "2026-09-18")
+        self.assertEqual(_next_monthly_expiry(7, as_of=date(2026, 9, 11)), "2026-10-16")
+
+    def test_monthly_option_expiry_is_nearest_across_calendar_years(self) -> None:
+        # Independent calendar enumeration covers every reference date, including leap/year boundaries.
+        expiries = []
+        for year in range(2024, 2029):
+            for month in range(1, 13):
+                fridays = [week[calendar.FRIDAY] for week in calendar.monthcalendar(year, month)
+                           if week[calendar.FRIDAY]]
+                expiries.append(date(year, month, fridays[2]))
+        reference = date(2024, 1, 1)
+        while reference < date(2028, 1, 1):
+            for days_out in (30, 45):
+                with self.subTest(reference=reference, days_out=days_out):
+                    target = reference + timedelta(days=days_out)
+                    eligible = [expiry for expiry in expiries if expiry > reference + timedelta(days=7)]
+                    expected = min(eligible, key=lambda expiry: (abs((expiry - target).days), expiry))
+                    self.assertEqual(_next_monthly_expiry(days_out, as_of=reference), expected.isoformat())
+            reference += timedelta(days=1)
 
     def test_downtrend_scores_as_bearish(self) -> None:
         scores = _score_core(

@@ -7,7 +7,7 @@ import os
 from pathlib import Path
 from threading import Lock
 from time import monotonic
-from typing import Any, Optional
+from typing import Any, Literal, Optional
 
 from dotenv import load_dotenv
 
@@ -21,6 +21,9 @@ from fastapi.responses import PlainTextResponse, Response
 from starlette.concurrency import run_in_threadpool
 
 from .evidence_api import router as evidence_router
+from .alerts_api import router as alerts_router
+from .funds_api import router as funds_router
+from .terminal_api import router as terminal_router
 
 from .models import (
     Constituent, MoversResponse, MoverRow, SectorSummaryRow,
@@ -68,6 +71,8 @@ from .services.market_conditions import fetch_all_market_conditions
 from .services.alpha import ALPHA_CACHE_VERSION, alpha_universe_tickers, compute_alpha_candidates
 from .services.institutional_scanner import INSTITUTIONAL_SCANNER_VERSION, scan_institutional_grade
 from .services.agent_bot import run_agent_bot
+from .services.nasdaq import get_nasdaq100_constituents_cached, NASDAQ_MEMBERS_URL
+from .services.evidence_store import identity
 
 DEFAULT_RANGE_DAYS = int(os.getenv("DEFAULT_RANGE_DAYS", "30"))
 MAX_RANGE_DAYS = int(os.getenv("MAX_RANGE_DAYS", "366"))
@@ -75,6 +80,9 @@ PRELOAD_DASHBOARD = os.getenv("PRELOAD_DASHBOARD", "false").strip().lower() in (
 _PRICE_FETCH_LOCK = Lock()
 _PRICE_REFRESH_DEDUP_SECONDS = 15.0
 _LAST_PRICE_REFRESH_AT: Optional[float] = None
+_LAST_PRICE_REFRESH_UNIVERSE: tuple[str, ...] = ()
+_UNIVERSE_LOCK = Lock()
+Market = Literal["sp500", "nasdaq100", "custom"]
 
 
 def _parse_origins() -> list[str]:
@@ -86,6 +94,9 @@ def _parse_origins() -> list[str]:
 
 app = FastAPI(title="S&P 500 Monthly Movers Analyzer API", version="0.1.0")
 app.include_router(evidence_router)
+app.include_router(alerts_router)
+app.include_router(funds_router)
+app.include_router(terminal_router)
 
 origins = _parse_origins()
 app.add_middleware(GZipMiddleware, minimum_size=500)
@@ -109,15 +120,15 @@ def _get_shared_price_data(
     refresh: bool = False,
 ) -> Any:
     """
-    Fetch (or reuse cached) close prices for all S&P 500 tickers.
+    Fetch (or reuse cached) close prices for the requested ticker universe.
     This avoids redundant Yahoo Finance downloads across endpoints.
     """
-    global _LAST_PRICE_REFRESH_AT
+    global _LAST_PRICE_REFRESH_AT, _LAST_PRICE_REFRESH_UNIVERSE
 
     start_iso = start.isoformat()
     end_iso = end.isoformat()
     if not refresh:
-        cached = price_cache_get(start_iso, end_iso)
+        cached = price_cache_get(start_iso, end_iso, yahoo_tickers)
         if cached is not None:
             return cached
 
@@ -126,17 +137,19 @@ def _get_shared_price_data(
             refresh
             and _LAST_PRICE_REFRESH_AT is not None
             and monotonic() - _LAST_PRICE_REFRESH_AT <= _PRICE_REFRESH_DEDUP_SECONDS
+            and _LAST_PRICE_REFRESH_UNIVERSE == tuple(sorted(set(yahoo_tickers)))
         )
         if not refresh or recently_refreshed:
-            cached = price_cache_get(start_iso, end_iso)
+            cached = price_cache_get(start_iso, end_iso, yahoo_tickers)
             if cached is not None:
                 return cached
         prices = fetch_close_prices(yahoo_tickers, start, end)
         coverage = _price_coverage(prices, yahoo_tickers, min_rows=2)
         if coverage["coveragePct"] >= 90.0:
-            price_cache_set(start_iso, end_iso, prices)
+            price_cache_set(start_iso, end_iso, prices, yahoo_tickers)
             if refresh:
                 _LAST_PRICE_REFRESH_AT = monotonic()
+                _LAST_PRICE_REFRESH_UNIVERSE = tuple(sorted(set(yahoo_tickers)))
         return prices
 
 
@@ -189,6 +202,7 @@ async def _preload_dashboard_data() -> None:
     try:
         constituents_list = await run_in_threadpool(get_sp500_constituents_cached, refresh=False)
         yahoo_tickers = get_yahoo_tickers(constituents_list)
+        universe = ("sp500", identity([member.model_dump() for member in constituents_list]))
 
         end_date = date.today()
         start_date = end_date - timedelta(days=365)
@@ -201,7 +215,7 @@ async def _preload_dashboard_data() -> None:
 
         # Pre-compute movers (default 30-day range)
         movers_start = end_date - timedelta(days=DEFAULT_RANGE_DAYS)
-        movers_key = (movers_start.isoformat(), end_date.isoformat())
+        movers_key = (universe, movers_start.isoformat(), end_date.isoformat())
         if cache_get(MOVERS_CACHE, movers_key) is None:
             rows, sector_summary, meta = await run_in_threadpool(
                 compute_movers, constituents_list, close_prices, movers_start, end_date
@@ -215,7 +229,7 @@ async def _preload_dashboard_data() -> None:
                 })
 
         # Pre-compute crossovers
-        crossover_key = "crossovers_2.0"
+        crossover_key = (universe, "crossovers_2.0")
         if cache_get(CROSSOVERS_CACHE, crossover_key) is None:
             c_rows, c_meta = await run_in_threadpool(
                 compute_crossovers, constituents_list, close_prices, threshold_pct=2.0
@@ -227,7 +241,7 @@ async def _preload_dashboard_data() -> None:
                 })
 
         # Pre-compute RSI oversold (below 30) and overbought (above 70)
-        rsi_oversold_key = "rsi_oversold_30.0"
+        rsi_oversold_key = (universe, "rsi_oversold_30.0")
         if cache_get(RSI_SCAN_CACHE, rsi_oversold_key) is None:
             r_rows, r_meta = await run_in_threadpool(
                 compute_rsi_scan, constituents_list, close_prices, rsi_threshold=30.0
@@ -237,7 +251,7 @@ async def _preload_dashboard_data() -> None:
                     "rows": r_rows, "meta": r_meta,
                     "asOf": datetime.now(timezone.utc),
                 })
-        rsi_overbought_key = "rsi_overbought_70.0"
+        rsi_overbought_key = (universe, "rsi_overbought_70.0")
         if cache_get(RSI_SCAN_CACHE, rsi_overbought_key) is None:
             ob_rows, ob_meta = await run_in_threadpool(
                 compute_rsi_scan_overbought, constituents_list, close_prices, rsi_threshold=70.0
@@ -249,7 +263,7 @@ async def _preload_dashboard_data() -> None:
                 })
 
         # Pre-compute Daily RSI oversold (below 30) and overbought (above 70)
-        daily_oversold_key = "rsi_daily_oversold_30.0"
+        daily_oversold_key = (universe, "rsi_daily_oversold_30.0")
         if cache_get(RSI_SCAN_CACHE, daily_oversold_key) is None:
             do_rows, do_meta = await run_in_threadpool(
                 compute_rsi_scan_daily_oversold, constituents_list, close_prices, rsi_threshold=30.0
@@ -259,7 +273,7 @@ async def _preload_dashboard_data() -> None:
                     "rows": do_rows, "meta": do_meta,
                     "asOf": datetime.now(timezone.utc),
                 })
-        daily_overbought_key = "rsi_daily_overbought_70.0"
+        daily_overbought_key = (universe, "rsi_daily_overbought_70.0")
         if cache_get(RSI_SCAN_CACHE, daily_overbought_key) is None:
             dob_rows, dob_meta = await run_in_threadpool(
                 compute_rsi_scan_daily_overbought, constituents_list, close_prices, rsi_threshold=70.0
@@ -304,8 +318,9 @@ def _resolve_dates(start: Optional[date], end: Optional[date]) -> tuple[date, da
 
 
 @app.get("/api/constituents", response_model=list[Constituent])
-async def constituents(refresh: bool = Query(False)) -> list[Constituent]:
-    return await run_in_threadpool(get_sp500_constituents_cached, refresh=refresh)
+async def constituents(refresh: bool = Query(False), market: Market = "sp500", tickers: str = "") -> list[Constituent]:
+    members, _, _ = await run_in_threadpool(_dashboard_universe, market, tickers, refresh=refresh)
+    return members
 
 
 def _ranked(rows: list[dict[str, Any]], *, descending: bool, limit: int) -> list[dict[str, Any]]:
@@ -353,6 +368,42 @@ def _custom_alpha_constituents(
     return out
 
 
+def _dashboard_universe(market: Market, tickers: str = "", *, refresh: bool = False):
+    if market != "custom" and tickers:
+        raise HTTPException(422, "Ticker lists require market=custom")
+    with _UNIVERSE_LOCK:
+        try:
+            if market == "custom":
+                requested = tickers.split(",")
+                if len(tickers) > 2100 or not 1 <= len(requested) <= 100 or not all(normalize_user_ticker(t) for t in requested):
+                    raise HTTPException(422, "Custom dashboards require 1-100 valid comma-separated tickers")
+                try:
+                    reference = get_sp500_constituents_cached(refresh=False)
+                except Exception:
+                    reference = []
+                members = _custom_alpha_constituents(requested, reference)
+                for member in members:
+                    if member.sector == "Custom Watchlist":
+                        member.sector = "Unknown"
+                label, source = "Custom list", "Browser watchlist; company/sector metadata where available"
+            elif market == "nasdaq100":
+                members = get_nasdaq100_constituents_cached(refresh=refresh)
+                label, source = "Nasdaq-100", NASDAQ_MEMBERS_URL
+            else:
+                members = get_sp500_constituents_cached(refresh=refresh)
+                label, source = "S&P 500", "https://en.wikipedia.org/wiki/List_of_S%26P_500_companies"
+        except HTTPException:
+            raise
+        except Exception as exc:
+            raise HTTPException(503, f"{market} membership unavailable; scan withheld. Retry the universe refresh.") from exc
+    if not members:
+        raise HTTPException(503, "No verified constituents available; scan withheld")
+    version = identity([member.model_dump() for member in members])
+    return members, (market, version), {"market": market, "universeLabel": label, "universeVersion": version,
+        "membershipSource": source, "sectorClassification": "ICB" if market == "nasdaq100" else "GICS where available",
+        "membershipBasis": "Current constituents, not historical membership; not an index-weighted return"}
+
+
 @app.get("/api/movers", response_model=MoversResponse)
 async def movers(
     start: Optional[date] = Query(None),
@@ -360,13 +411,15 @@ async def movers(
     limit: int = Query(50, ge=1, le=200),
     include_all: bool = Query(False, alias="includeAll"),
     refresh: bool = Query(False),
+    market: Market = "sp500",
+    tickers: str = "",
 ) -> MoversResponse:
     start_date, end_date = _resolve_dates(start, end)
-    cache_key = (start_date.isoformat(), end_date.isoformat())
+    constituents_list, universe, universe_meta = await run_in_threadpool(_dashboard_universe, market, tickers)
+    cache_key = (universe, start_date.isoformat(), end_date.isoformat())
 
     cached = None if refresh else cache_get(MOVERS_CACHE, cache_key)
     if cached is None:
-        constituents_list = await run_in_threadpool(get_sp500_constituents_cached, refresh=False)
         yahoo_tickers = get_yahoo_tickers(constituents_list)
 
         close_prices = await run_in_threadpool(
@@ -411,7 +464,7 @@ async def movers(
         gainers=[MoverRow(**r) for r in gainers],
         losers=[MoverRow(**r) for r in losers],
         sectorSummary=[SectorSummaryRow(**r) for r in cached["sectorSummary"]],
-        meta=cached["meta"],
+        meta={**cached["meta"], **universe_meta},
         all=[MoverRow(**r) for r in all_rows] if all_rows is not None else None,
     )
 
@@ -420,16 +473,18 @@ async def movers(
 async def crossovers(
     threshold: float = Query(2.0, ge=0.1, le=10.0, description="Max gap (%) between 50-DMA and 200-DMA"),
     refresh: bool = Query(False),
+    market: Market = "sp500",
+    tickers: str = "",
 ) -> CrossoversResponse:
     """
     Returns stocks where the 50-DMA and 200-DMA are within `threshold`%
     and the gap has converged over the last five sessions.
     """
-    cache_key = f"crossovers_{threshold}"
+    constituents_list, universe, universe_meta = await run_in_threadpool(_dashboard_universe, market, tickers)
+    cache_key = (universe, f"crossovers_{threshold}")
 
     cached = None if refresh else cache_get(CROSSOVERS_CACHE, cache_key)
     if cached is None:
-        constituents_list = await run_in_threadpool(get_sp500_constituents_cached, refresh=False)
         yahoo_tickers = get_yahoo_tickers(constituents_list)
 
         end_date = date.today()
@@ -460,7 +515,7 @@ async def crossovers(
         thresholdPct=threshold,
         nearGoldenCross=near_golden,
         nearDeathCross=near_death,
-        meta=cached["meta"],
+        meta={**cached["meta"], **universe_meta},
     )
 
 
@@ -469,12 +524,14 @@ async def weekly_ma_watch(
     length: int = Query(200, ge=20, le=300, description="Weekly SMA lookback length"),
     near_pct: float = Query(2.0, alias="nearPct", ge=0.0, le=10.0, description="Early-warning distance above the SMA"),
     refresh: bool = Query(False),
+    market: Market = "sp500",
+    tickers: str = "",
 ) -> WeeklyMaWatchResponse:
-    """Scan the S&P 500 using the uploaded Pine watch's default SMA rules."""
-    cache_key = f"weekly_ma_watch_sma_{length}_{near_pct}"
+    """Scan the selected universe using the uploaded Pine watch's default SMA rules."""
+    constituents_list, universe, universe_meta = await run_in_threadpool(_dashboard_universe, market, tickers)
+    cache_key = (universe, f"weekly_ma_watch_sma_{length}_{near_pct}")
     cached = None if refresh else cache_get(WEEKLY_MA_SCAN_CACHE, cache_key)
     if cached is None:
-        constituents_list = await run_in_threadpool(get_sp500_constituents_cached, refresh=False)
         yahoo_tickers = get_yahoo_tickers(constituents_list)
         end_date = date.today()
         # Six years provides enough buffer for 200 valid weekly closes and holidays.
@@ -504,7 +561,7 @@ async def weekly_ma_watch(
         maType="SMA",
         nearPct=near_pct,
         stocks=[WeeklyMaWatchRow(**row) for row in cached["rows"]],
-        meta=cached["meta"],
+        meta={**cached["meta"], **universe_meta},
     )
 
 
@@ -512,16 +569,18 @@ async def weekly_ma_watch(
 async def rsi_oversold(
     threshold: float = Query(30.0, ge=1.0, le=50.0, description="Weekly RSI threshold (stocks at or below this are returned)"),
     refresh: bool = Query(False),
+    market: Market = "sp500",
+    tickers: str = "",
 ) -> OversoldResponse:
     """
     Returns S&P 500 stocks where the weekly (14-period) RSI is at or below
     the given threshold, highlighting oversold conditions.
     """
-    cache_key = f"rsi_oversold_{threshold}"
+    constituents_list, universe, universe_meta = await run_in_threadpool(_dashboard_universe, market, tickers)
+    cache_key = (universe, f"rsi_oversold_{threshold}")
 
     cached = None if refresh else cache_get(RSI_SCAN_CACHE, cache_key)
     if cached is None:
-        constituents_list = await run_in_threadpool(get_sp500_constituents_cached, refresh=False)
         yahoo_tickers = get_yahoo_tickers(constituents_list)
 
         end_date = date.today()
@@ -547,7 +606,7 @@ async def rsi_oversold(
         asOf=cached["asOf"],
         rsiThreshold=threshold,
         stocks=[OversoldRow(**r) for r in cached["rows"]],
-        meta=cached["meta"],
+        meta={**cached["meta"], **universe_meta},
     )
 
 
@@ -555,16 +614,18 @@ async def rsi_oversold(
 async def rsi_overbought(
     threshold: float = Query(70.0, ge=50.0, le=99.0, description="Weekly RSI threshold (stocks at or above this are returned)"),
     refresh: bool = Query(False),
+    market: Market = "sp500",
+    tickers: str = "",
 ) -> OverboughtResponse:
     """
     Returns S&P 500 stocks where the weekly (14-period) RSI is at or above
     the given threshold, highlighting overbought conditions.
     """
-    cache_key = f"rsi_overbought_{threshold}"
+    constituents_list, universe, universe_meta = await run_in_threadpool(_dashboard_universe, market, tickers)
+    cache_key = (universe, f"rsi_overbought_{threshold}")
 
     cached = None if refresh else cache_get(RSI_SCAN_CACHE, cache_key)
     if cached is None:
-        constituents_list = await run_in_threadpool(get_sp500_constituents_cached, refresh=False)
         yahoo_tickers = get_yahoo_tickers(constituents_list)
 
         end_date = date.today()
@@ -590,7 +651,7 @@ async def rsi_overbought(
         asOf=cached["asOf"],
         rsiThreshold=threshold,
         stocks=[OverboughtRow(**r) for r in cached["rows"]],
-        meta=cached["meta"],
+        meta={**cached["meta"], **universe_meta},
     )
 
 
@@ -598,16 +659,18 @@ async def rsi_overbought(
 async def rsi_daily_oversold(
     threshold: float = Query(30.0, ge=1.0, le=50.0, description="Daily RSI threshold (stocks at or below this are returned)"),
     refresh: bool = Query(False),
+    market: Market = "sp500",
+    tickers: str = "",
 ) -> OversoldResponse:
     """
     Returns S&P 500 stocks where the daily (14-period) RSI is at or below
     the given threshold, highlighting oversold conditions.
     """
-    cache_key = f"rsi_daily_oversold_{threshold}"
+    constituents_list, universe, universe_meta = await run_in_threadpool(_dashboard_universe, market, tickers)
+    cache_key = (universe, f"rsi_daily_oversold_{threshold}")
 
     cached = None if refresh else cache_get(RSI_SCAN_CACHE, cache_key)
     if cached is None:
-        constituents_list = await run_in_threadpool(get_sp500_constituents_cached, refresh=False)
         yahoo_tickers = get_yahoo_tickers(constituents_list)
         end_date = date.today()
         start_date = end_date - timedelta(days=365)
@@ -630,7 +693,7 @@ async def rsi_daily_oversold(
         asOf=cached["asOf"],
         rsiThreshold=threshold,
         stocks=[OversoldRow(**r) for r in cached["rows"]],
-        meta=cached["meta"],
+        meta={**cached["meta"], **universe_meta},
     )
 
 
@@ -638,16 +701,18 @@ async def rsi_daily_oversold(
 async def rsi_daily_overbought(
     threshold: float = Query(70.0, ge=50.0, le=99.0, description="Daily RSI threshold (stocks at or above this are returned)"),
     refresh: bool = Query(False),
+    market: Market = "sp500",
+    tickers: str = "",
 ) -> OverboughtResponse:
     """
     Returns S&P 500 stocks where the daily (14-period) RSI is at or above
     the given threshold, highlighting overbought conditions.
     """
-    cache_key = f"rsi_daily_overbought_{threshold}"
+    constituents_list, universe, universe_meta = await run_in_threadpool(_dashboard_universe, market, tickers)
+    cache_key = (universe, f"rsi_daily_overbought_{threshold}")
 
     cached = None if refresh else cache_get(RSI_SCAN_CACHE, cache_key)
     if cached is None:
-        constituents_list = await run_in_threadpool(get_sp500_constituents_cached, refresh=False)
         yahoo_tickers = get_yahoo_tickers(constituents_list)
         end_date = date.today()
         start_date = end_date - timedelta(days=365)
@@ -670,7 +735,7 @@ async def rsi_daily_overbought(
         asOf=cached["asOf"],
         rsiThreshold=threshold,
         stocks=[OverboughtRow(**r) for r in cached["rows"]],
-        meta=cached["meta"],
+        meta={**cached["meta"], **universe_meta},
     )
 
 
@@ -752,13 +817,15 @@ async def movers_csv(
     start: Optional[date] = Query(None),
     end: Optional[date] = Query(None),
     refresh: bool = Query(False),
+    market: Market = "sp500",
+    tickers: str = "",
 ) -> Response:
     import csv
     import io
 
     start_date, end_date = _resolve_dates(start, end)
 
-    payload = await movers(start=start_date, end=end_date, limit=5000, include_all=True, refresh=refresh)
+    payload = await movers(start=start_date, end=end_date, limit=5000, include_all=True, refresh=refresh, market=market, tickers=tickers)
     rows = payload.all or []
 
     output = io.StringIO()
@@ -799,7 +866,7 @@ async def movers_csv(
         content=output.getvalue(),
         media_type="text/csv; charset=utf-8",
         headers={
-            "Content-Disposition": f'attachment; filename="sp500-movers_{start_date.isoformat()}_{end_date.isoformat()}.csv"'
+            "Content-Disposition": f'attachment; filename="{market}-movers_{start_date.isoformat()}_{end_date.isoformat()}.csv"'
         },
     )
 

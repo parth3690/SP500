@@ -1,15 +1,16 @@
 "use client";
 
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useEffect, useMemo, useRef, useState, type Dispatch, type SetStateAction } from "react";
 import dynamic from "next/dynamic";
 import Link from "next/link";
 import clsx from "clsx";
+import { RefreshCw } from "lucide-react";
 
-import { fetchMovers, fetchCrossovers, fetchWeeklyMaWatch, fetchOversold, fetchOverbought, fetchDailyOversold, fetchDailyOverbought, apiBaseUrl } from "@/lib/api";
+import { fetchMovers, fetchCrossovers, fetchWeeklyMaWatch, fetchOversold, fetchOverbought, fetchDailyOversold, fetchDailyOverbought, fetchConstituents, apiBaseUrl, type Market, type DashboardScope } from "@/lib/api";
 import { addDays, toLocalISODate, startOfYear } from "@/lib/date";
 import { formatPct } from "@/lib/format";
 import { getOptionSuggestionShort } from "@/lib/optionSuggestions";
-import type { MoversResponse, MoverRow, CrossoversResponse, OversoldResponse, OverboughtResponse, WeeklyMaWatchResponse } from "@/lib/types";
+import type { MoversResponse, CrossoversResponse, OversoldResponse, OverboughtResponse, WeeklyMaWatchResponse } from "@/lib/types";
 
 const MoversTable = dynamic(() => import("@/components/MoversTable"), { ssr: false });
 const CrossoverTable = dynamic(() => import("@/components/CrossoverTable"), { ssr: false });
@@ -32,7 +33,10 @@ function getErrorMessage(e: unknown): string {
   return e instanceof Error ? e.message : "Unknown error";
 }
 
-export default function Dashboard() {
+export default function Dashboard({ market = "sp500", tickers, name }: { market?: Market; tickers?: string[]; name?: string }) {
+  const label = name || (market === "nasdaq100" ? "Nasdaq-100" : market === "custom" ? "Custom list" : "S&P 500");
+  const controller = useRef(new AbortController());
+  const moverSequence = useRef(0);
   const today = useMemo(() => toLocalISODate(new Date()), []);
 
   const [preset, setPreset] = useState<Preset>("ytd");
@@ -59,6 +63,7 @@ export default function Dashboard() {
   const [dailyOversoldLoading, setDailyOversoldLoading] = useState<boolean>(false);
   const [dailyOverboughtLoading, setDailyOverboughtLoading] = useState<boolean>(false);
   const [error, setError] = useState<string | null>(null);
+  const [scanErrors, setScanErrors] = useState<Record<string, string>>({});
 
   const [leapsWeeklyExpanded, setLeapsWeeklyExpanded] = useState(false);
   const [leapsDailyExpanded, setLeapsDailyExpanded] = useState(false);
@@ -80,6 +85,8 @@ export default function Dashboard() {
   }, [preset, end]);
 
   const runFetch = async (opts?: { refresh?: boolean }) => {
+    const sequence = ++moverSequence.current;
+    const signal = controller.current.signal;
     setLoading(true);
     setError(null);
     try {
@@ -89,95 +96,48 @@ export default function Dashboard() {
         limit,
         includeAll,
         refresh: opts?.refresh === true,
+        market, tickers, signal,
       });
-      setData(payload);
+      if (!signal.aborted && sequence === moverSequence.current) setData(payload);
     } catch (e) {
-      setData(null);
-      setError(getErrorMessage(e));
+      if (!signal.aborted && sequence === moverSequence.current) { setData(null); setError(getErrorMessage(e)); }
     } finally {
-      setLoading(false);
+      if (!signal.aborted && sequence === moverSequence.current) setLoading(false);
     }
   };
 
-  const runCrossoverFetch = async (opts?: { refresh?: boolean }) => {
-    setCrossoverLoading(true);
+  async function loadScan<T>(key: string, fetcher: (scope: DashboardScope & { refresh?: boolean }) => Promise<T>,
+    setResult: Dispatch<SetStateAction<T | null>>, setBusy: Dispatch<SetStateAction<boolean>>, opts?: { refresh?: boolean }) {
+    const signal = controller.current.signal;
+    setBusy(true);
+    setScanErrors(previous => ({ ...previous, [key]: "" }));
     try {
-      const payload = await fetchCrossovers({ threshold: 2.0, refresh: opts?.refresh === true });
-      setCrossoverData(payload);
+      const payload = await fetcher({ market, tickers, signal, refresh: opts?.refresh });
+      if (!signal.aborted) setResult(payload);
     } catch (e) {
-      setCrossoverData(null);
-      console.error("Crossover fetch failed:", getErrorMessage(e));
-    } finally {
-      setCrossoverLoading(false);
-    }
-  };
-
-  const runWeeklyMaFetch = async (opts?: { refresh?: boolean }) => {
-    setWeeklyMaLoading(true);
-    try {
-      const payload = await fetchWeeklyMaWatch({ length: 200, nearPct: 2, refresh: opts?.refresh === true });
-      setWeeklyMaData(payload);
-    } catch (e) {
-      setWeeklyMaData(null);
-      console.error("Weekly moving-average watch fetch failed:", getErrorMessage(e));
-    } finally {
-      setWeeklyMaLoading(false);
-    }
-  };
-
-  const runOversoldFetch = async (opts?: { refresh?: boolean }) => {
-    setOversoldLoading(true);
-    try {
-      const payload = await fetchOversold({ threshold: 30, refresh: opts?.refresh === true });
-      setOversoldData(payload);
-    } catch (e) {
-      setOversoldData(null);
-      console.error("RSI oversold fetch failed:", getErrorMessage(e));
-    } finally {
-      setOversoldLoading(false);
-    }
-  };
-
-  const runOverboughtFetch = async (opts?: { refresh?: boolean }) => {
-    setOverboughtLoading(true);
-    try {
-      const payload = await fetchOverbought({ threshold: 70, refresh: opts?.refresh === true });
-      setOverboughtData(payload);
-    } catch (e) {
-      setOverboughtData(null);
-      console.error("RSI overbought fetch failed:", getErrorMessage(e));
-    } finally {
-      setOverboughtLoading(false);
-    }
-  };
-
-  const runDailyOversoldFetch = async (opts?: { refresh?: boolean }) => {
-    setDailyOversoldLoading(true);
-    try {
-      const payload = await fetchDailyOversold({ threshold: 30, refresh: opts?.refresh === true });
-      setDailyOversoldData(payload);
-    } catch (e) {
-      setDailyOversoldData(null);
-      console.error("Daily RSI oversold fetch failed:", getErrorMessage(e));
-    } finally {
-      setDailyOversoldLoading(false);
-    }
-  };
-
-  const runDailyOverboughtFetch = async (opts?: { refresh?: boolean }) => {
-    setDailyOverboughtLoading(true);
-    try {
-      const payload = await fetchDailyOverbought({ threshold: 70, refresh: opts?.refresh === true });
-      setDailyOverboughtData(payload);
-    } catch (e) {
-      setDailyOverboughtData(null);
-      console.error("Daily RSI overbought fetch failed:", getErrorMessage(e));
-    } finally {
-      setDailyOverboughtLoading(false);
-    }
-  };
+      if (!signal.aborted) { setResult(null); setScanErrors(previous => ({ ...previous, [key]: getErrorMessage(e) })); }
+    } finally { if (!signal.aborted) setBusy(false); }
+  }
+  const runCrossoverFetch = (opts?: { refresh?: boolean }) => loadScan("crossovers", fetchCrossovers, setCrossoverData, setCrossoverLoading, opts);
+  const runWeeklyMaFetch = (opts?: { refresh?: boolean }) => loadScan("weeklyMa", fetchWeeklyMaWatch, setWeeklyMaData, setWeeklyMaLoading, opts);
+  const runOversoldFetch = (opts?: { refresh?: boolean }) => loadScan("weeklyOversold", fetchOversold, setOversoldData, setOversoldLoading, opts);
+  const runOverboughtFetch = (opts?: { refresh?: boolean }) => loadScan("weeklyOverbought", fetchOverbought, setOverboughtData, setOverboughtLoading, opts);
+  const runDailyOversoldFetch = (opts?: { refresh?: boolean }) => loadScan("dailyOversold", fetchDailyOversold, setDailyOversoldData, setDailyOversoldLoading, opts);
+  const runDailyOverboughtFetch = (opts?: { refresh?: boolean }) => loadScan("dailyOverbought", fetchDailyOverbought, setDailyOverboughtData, setDailyOverboughtLoading, opts);
 
   const refreshAll = async () => {
+    setLoading(true);
+    try { await fetchConstituents(controller.current.signal, { market, tickers, refresh: true }); }
+    catch (e) {
+      if (!controller.current.signal.aborted) {
+        const message = getErrorMessage(e);
+        setData(null); setCrossoverData(null); setWeeklyMaData(null); setOversoldData(null);
+        setOverboughtData(null); setDailyOversoldData(null); setDailyOverboughtData(null);
+        setScanErrors(Object.fromEntries(["crossovers", "weeklyMa", "weeklyOversold", "weeklyOverbought", "dailyOversold", "dailyOverbought"].map(key => [key, message])));
+        setError(message); setLoading(false);
+      }
+      return;
+    }
     // Load the widest history first; the backend reuses that validated frame
     // for every shorter dashboard calculation in this refresh cycle.
     await runWeeklyMaFetch({ refresh: true });
@@ -191,15 +151,21 @@ export default function Dashboard() {
     ]);
   };
 
-  // Fire ALL fetches in parallel on mount for fastest initial load
+  // Date and row-count filters only affect movers, not current RSI/MA scans.
   useEffect(() => {
+    controller.current = new AbortController();
     void runWeeklyMaFetch();
-    void runFetch();
     void runCrossoverFetch();
     void runOversoldFetch();
     void runOverboughtFetch();
     void runDailyOversoldFetch();
     void runDailyOverboughtFetch();
+    return () => controller.current.abort();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+
+  useEffect(() => {
+    void runFetch();
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [start, end, limit]);
 
@@ -223,12 +189,10 @@ export default function Dashboard() {
 
   const matches = useMemo(() => {
     const q = search.trim().toLowerCase();
-    if (!q) return [] as MoverRow[];
-    return allRows
-      .filter(
-        (r) => r.ticker.toLowerCase().includes(q) || r.companyName.toLowerCase().includes(q)
-      )
-      .slice(0, 25);
+    if (!q) return allRows;
+    return allRows.filter(
+      (r) => r.ticker.toLowerCase().includes(q) || r.companyName.toLowerCase().includes(q)
+    );
   }, [allRows, search]);
 
   const downloadCsvUrl = useMemo(() => {
@@ -236,8 +200,10 @@ export default function Dashboard() {
     const url = new URL(`${base}/api/movers.csv`);
     url.searchParams.set("start", start);
     url.searchParams.set("end", end);
+    url.searchParams.set("market", market);
+    if (tickers?.length) url.searchParams.set("tickers", tickers.join(","));
     return url.toString();
-  }, [start, end]);
+  }, [start, end, market, tickers]);
 
   const hasWeeklyLeapsCandidates = useMemo(
     () => (oversoldData?.stocks?.length ?? 0) > 0,
@@ -262,12 +228,23 @@ export default function Dashboard() {
   const hasAnyRadarCandidates = hasWeeklyLeapsCandidates || hasDailyLeapsCandidates || hasWeeklyOverbought || hasDailyOverbought;
   const refreshingAny = loading || crossoverLoading || weeklyMaLoading || oversoldLoading || overboughtLoading || dailyOversoldLoading || dailyOverboughtLoading;
 
+  const scanFailure = (title: string, key: string, retry: () => Promise<void>) => (
+    <section className="mt-8 border-t border-slate-800 py-4" aria-label={title}>
+      <h2 className="text-lg font-semibold text-slate-100">{title}</h2>
+      <div className="mt-3 flex items-start justify-between gap-3 text-sm text-amber-200" role="alert">
+        <p className="min-w-0 break-words">{scanErrors[key] ?? "Scan not loaded."}</p>
+        <button type="button" onClick={() => void retry()} aria-label={`Retry ${title}`} title={`Retry ${title}`}
+          className="shrink-0 rounded-md border border-slate-700 p-2 hover:bg-slate-800"><RefreshCw size={16} /></button>
+      </div>
+    </section>
+  );
+
   return (
     <div className="mx-auto max-w-[1600px] px-4 py-8">
       <header className="flex flex-col gap-3 sm:flex-row sm:items-end sm:justify-between">
-        <div>
-          <h1 className="text-2xl font-semibold tracking-tight">
-            S&amp;P 500 Monthly Movers Analyzer
+        <div className="min-w-0">
+          <h1 className="break-words text-2xl font-semibold">
+            {label} {market === "custom" ? "Dashboard" : "Monthly Movers Analyzer"}
           </h1>
           <p className="text-sm text-slate-400">
             Range: <span className="text-slate-200">{start}</span> →{" "}
@@ -279,6 +256,10 @@ export default function Dashboard() {
               </>
             ) : null}
           </p>
+          {data?.meta.membershipSource && <p className="mt-2 text-xs text-slate-500">
+            {data.meta.membershipSource.startsWith("https://") ? <a href={data.meta.membershipSource} target="_blank" rel="noreferrer" className="text-sky-300">Current constituent source</a> : data.meta.membershipSource}
+            {" · "}{data.meta.sectorClassification}{" · Current membership, not historical index returns"}
+          </p>}
         </div>
 
         <div className="flex flex-wrap items-center gap-2">
@@ -315,6 +296,14 @@ export default function Dashboard() {
         </div>
       </header>
 
+      <nav aria-label="Dashboard sections" className="mt-5 flex flex-wrap gap-x-5 gap-y-2 border-b border-slate-800 pb-3 text-sm text-sky-300">
+        <a href="#stocks" className="hover:text-sky-200">All stocks</a>
+        <a href="#rsi" className="hover:text-sky-200">RSI</a>
+        <a href="#moving-averages" className="hover:text-sky-200">Moving averages</a>
+        <a href="#movers" className="hover:text-sky-200">Gainers & losers</a>
+        <a href="#heatmap" className="hover:text-sky-200">Heatmap & sectors</a>
+      </nav>
+
       <section className="mt-6 grid grid-cols-1 gap-3 rounded-xl border border-slate-800 bg-slate-900/30 p-4 md:grid-cols-12">
         <div className="md:col-span-8">
           <div className="flex flex-wrap items-center gap-2">
@@ -334,9 +323,10 @@ export default function Dashboard() {
               </button>
             ))}
 
-            <div className="ml-2 flex items-center gap-2">
-              <label className="text-xs text-slate-400">Start</label>
+            <div className="grid w-full grid-cols-[auto_minmax(0,1fr)] items-center gap-2 sm:ml-2 sm:flex sm:w-auto">
+              <label htmlFor="dashboard-start" className="text-xs text-slate-400">Start</label>
               <input
+                id="dashboard-start"
                 type="date"
                 className="rounded-md border border-slate-700 bg-slate-950 px-2 py-1 text-sm"
                 value={start}
@@ -345,8 +335,9 @@ export default function Dashboard() {
                   setStart(e.target.value);
                 }}
               />
-              <label className="text-xs text-slate-400">End</label>
+              <label htmlFor="dashboard-end" className="text-xs text-slate-400">End</label>
               <input
+                id="dashboard-end"
                 type="date"
                 className="rounded-md border border-slate-700 bg-slate-950 px-2 py-1 text-sm"
                 value={end}
@@ -371,9 +362,10 @@ export default function Dashboard() {
               </select>
             </div>
 
-            <div className="flex flex-1 items-center gap-2">
-              <label className="text-xs uppercase tracking-wide text-slate-400">Search</label>
+            <div className="flex min-w-0 basis-full items-center gap-2 sm:flex-1">
+              <label htmlFor="dashboard-search" className="text-xs uppercase tracking-wide text-slate-400">Search</label>
               <input
+                id="dashboard-search"
                 placeholder="Ticker or company name…"
                 className="w-full rounded-md border border-slate-700 bg-slate-950 px-3 py-2 text-sm"
                 value={search}
@@ -719,6 +711,15 @@ export default function Dashboard() {
         </div>
       ) : null}
 
+      {data && (
+        <section id="stocks" aria-label={`All ${label} stocks`} className="mt-8 min-w-0 scroll-mt-44 sm:scroll-mt-28">
+          <MoversTable title={`All ${label} stocks`} rows={matches} variant="neutral"
+            defaultSort={{ key: "ticker", dir: "asc" }} pageSize={50}
+            subtitle={`${data.meta.computed} / ${data.meta.total} constituents with price data`}
+            footerNote={search.trim() ? `${matches.length} matches across the full constituent list.` : undefined} />
+        </section>
+      )}
+
       {/* ─── Golden Cross / Death Cross Section ─── */}
       {crossoverData ? (
         <section className="mt-8">
@@ -752,10 +753,10 @@ export default function Dashboard() {
           <span className="inline-block h-4 w-4 animate-spin rounded-full border-2 border-slate-700 border-t-amber-400" />
           Computing crossover signals...
         </div>
-      ) : null}
+      ) : scanFailure("Moving Average Crossover Signals", "crossovers", () => runCrossoverFetch({ refresh: true }))}
 
       {/* ─── 200-Week Moving Average Watch ─── */}
-      <section className="mt-8">
+      <section id="moving-averages" className="mt-8 scroll-mt-44 sm:scroll-mt-28">
         <div className="mb-4">
           <h2 className="text-lg font-semibold tracking-tight text-slate-100">
             200-Week Moving Average Watch
@@ -773,7 +774,7 @@ export default function Dashboard() {
           </div>
         ) : (
           <div className="flex flex-col items-center gap-3 rounded-lg border border-cyan-500/30 bg-slate-900/30 px-4 py-6 text-sm text-slate-400">
-            <span>Could not load the 200-week moving-average scan.</span>
+            <span>{scanErrors.weeklyMa || "Could not load the 200-week moving-average scan."}</span>
             <button
               type="button"
               className="rounded-md bg-cyan-700 px-3 py-2 text-sm font-medium text-white hover:bg-cyan-600"
@@ -786,13 +787,13 @@ export default function Dashboard() {
       </section>
 
       {/* ─── Weekly RSI Overbought Section ─── */}
-      <section className="mt-8">
+      <section id="rsi" className="mt-8 scroll-mt-44 sm:scroll-mt-28">
         <div className="mb-4">
           <h2 className="text-lg font-semibold tracking-tight text-slate-100">
             Weekly RSI Overbought Stocks
           </h2>
           <p className="text-sm text-slate-400">
-            S&amp;P 500 stocks where the 14-period weekly RSI is above{" "}
+            {label} stocks where the 14-period weekly RSI is above{" "}
             <span className="font-medium text-rose-300">70</span>{" "}
             — overbought territory where buying pressure may be exhausted and a pullback could occur.
           </p>
@@ -810,7 +811,7 @@ export default function Dashboard() {
           </div>
         ) : (
           <div className="flex flex-col items-center gap-3 rounded-xl border border-rose-500/30 bg-slate-900/30 px-4 py-6 text-sm text-slate-400">
-            <span>Could not load overbought data.</span>
+            <span>{scanErrors.weeklyOverbought || "Could not load overbought data."}</span>
             <button
               type="button"
               className="rounded-md bg-rose-600 px-3 py-2 text-sm font-medium text-white hover:bg-rose-500"
@@ -830,7 +831,7 @@ export default function Dashboard() {
               Weekly RSI Oversold Stocks
             </h2>
             <p className="text-sm text-slate-400">
-              S&amp;P 500 stocks where the 14-period weekly RSI is below{" "}
+              {label} stocks where the 14-period weekly RSI is below{" "}
               <span className="font-medium text-emerald-300">{oversoldData.rsiThreshold}</span>{" "}
               — potential buying opportunities as selling pressure may be exhausted.
             </p>
@@ -846,7 +847,7 @@ export default function Dashboard() {
           <span className="inline-block h-4 w-4 animate-spin rounded-full border-2 border-slate-700 border-t-emerald-400" />
           Scanning weekly RSI...
         </div>
-      ) : null}
+      ) : scanFailure("Weekly RSI Oversold Stocks", "weeklyOversold", () => runOversoldFetch({ refresh: true }))}
 
       {/* ─── Daily RSI Oversold Section ─── */}
       {dailyOversoldData ? (
@@ -856,7 +857,7 @@ export default function Dashboard() {
               Daily RSI Oversold Stocks
             </h2>
             <p className="text-sm text-slate-400">
-              S&amp;P 500 stocks where the 14-period daily RSI is below{" "}
+              {label} stocks where the 14-period daily RSI is below{" "}
               <span className="font-medium text-emerald-300">{dailyOversoldData.rsiThreshold}</span>{" "}
               — short-term oversold conditions.
             </p>
@@ -873,7 +874,7 @@ export default function Dashboard() {
           <span className="inline-block h-4 w-4 animate-spin rounded-full border-2 border-slate-700 border-t-emerald-400" />
           Scanning daily RSI...
         </div>
-      ) : null}
+      ) : scanFailure("Daily RSI Oversold Stocks", "dailyOversold", () => runDailyOversoldFetch({ refresh: true }))}
 
       {/* ─── Daily RSI Overbought Section ─── */}
       {dailyOverboughtData ? (
@@ -883,7 +884,7 @@ export default function Dashboard() {
               Daily RSI Overbought Stocks
             </h2>
             <p className="text-sm text-slate-400">
-              S&amp;P 500 stocks where the 14-period daily RSI is above{" "}
+              {label} stocks where the 14-period daily RSI is above{" "}
               <span className="font-medium text-rose-300">{dailyOverboughtData.rsiThreshold}</span>{" "}
               — short-term overbought conditions.
             </p>
@@ -900,28 +901,11 @@ export default function Dashboard() {
           <span className="inline-block h-4 w-4 animate-spin rounded-full border-2 border-slate-700 border-t-rose-400" />
           Scanning daily RSI...
         </div>
-      ) : null}
+      ) : scanFailure("Daily RSI Overbought Stocks", "dailyOverbought", () => runDailyOverboughtFetch({ refresh: true }))}
 
       {data ? (
         <>
-          {search.trim() ? (
-            <section className="mt-8">
-              <h2 className="text-sm font-semibold text-slate-200">
-                Matches <span className="text-slate-500">({matches.length})</span>
-              </h2>
-              <div className="mt-3">
-                <MoversTable
-                  title=""
-                  rows={matches}
-                  variant="neutral"
-                  defaultSort={{ key: "pctChange", dir: "desc" }}
-                  footerNote="Matches are filtered from all S&P 500 constituents."
-                />
-              </div>
-            </section>
-          ) : null}
-
-          <section className="mt-8 grid grid-cols-1 gap-4 lg:grid-cols-2">
+          <section id="movers" className="mt-8 grid scroll-mt-44 grid-cols-1 gap-4 sm:scroll-mt-28 lg:grid-cols-2">
             <MoversTable
               title="📈 Top Gainers"
               rows={data.gainers}
@@ -938,7 +922,7 @@ export default function Dashboard() {
             />
           </section>
 
-          <section className="mt-8 grid grid-cols-1 gap-4 lg:grid-cols-3">
+          <section id="heatmap" className="mt-8 grid scroll-mt-44 grid-cols-1 gap-4 sm:scroll-mt-28 lg:grid-cols-3">
             <div className="lg:col-span-2">
               <div className="rounded-xl border border-slate-800 bg-slate-900/30 p-4">
                 <div className="flex items-end justify-between gap-3">
@@ -964,7 +948,7 @@ export default function Dashboard() {
             <div className="rounded-xl border border-slate-800 bg-slate-900/30 p-4">
               <div className="flex items-end justify-between gap-3">
                 <div>
-                  <h2 className="text-sm font-semibold text-slate-200">S&amp;P 500 heatmap</h2>
+                  <h2 className="text-sm font-semibold text-slate-200">{label} heatmap</h2>
                   <p className="text-xs text-slate-400">
                     Each square is a constituent colored by % change for the selected range.
                   </p>

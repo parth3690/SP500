@@ -50,7 +50,8 @@ def _extract(raw: pd.DataFrame, ticker: str) -> pd.DataFrame:
     return raw.copy()
 
 
-def normalize_bars(frame: pd.DataFrame, expected_session: str, start: Optional[str] = None) -> tuple[pd.DataFrame, dict[str, Any]]:
+def normalize_bars(frame: pd.DataFrame, expected_session: str, start: Optional[str] = None,
+                   *, min_rows: int = 253) -> tuple[pd.DataFrame, dict[str, Any]]:
     quality: dict[str, Any] = {"rows": 0, "asOf": None, "status": "missing", "issues": []}
     if frame.empty or not set(PRICE_FIELDS).issubset(frame.columns):
         quality["issues"].append("Complete OHLCV and adjusted close are required")
@@ -91,8 +92,8 @@ def normalize_bars(frame: pd.DataFrame, expected_session: str, start: Optional[s
             quality["issues"].append(f"{count} {message}")
     if quality["asOf"] != expected_session:
         quality["issues"].append(f"Latest completed session {expected_session} is missing")
-    if len(out) < 253:
-        quality["issues"].append("Fewer than 253 observations for baseline features")
+    if len(out) < min_rows:
+        quality["issues"].append(f"Fewer than {min_rows} observations for baseline features")
     quality["status"] = "ready" if not quality["issues"] else "degraded"
     return out, quality
 
@@ -177,7 +178,7 @@ def ingest(store: EvidenceStore, tickers: list[str], *, progress: Callable[[str]
     return store.get("snapshot", data_version) or snapshot
 
 
-def load_bars(store: EvidenceStore, version: str, ticker: Optional[str] = None) -> dict[str, pd.DataFrame]:
+def load_bars(store: EvidenceStore, version: str, ticker: Optional[str] = None, start: Optional[str] = None) -> dict[str, pd.DataFrame]:
     snapshot = store.get("snapshot", version)
     if snapshot is None:
         return {}
@@ -191,7 +192,8 @@ def load_bars(store: EvidenceStore, version: str, ticker: Optional[str] = None) 
                      "FROM bar_revisions b JOIN (SELECT max(id) AS id FROM bar_revisions "
                      f"WHERE id<=? AND ticker IN ({placeholders}) AND session>=? AND session<=? "
                      "GROUP BY ticker, session) p ON b.id=p.id WHERE b.deleted=0 ORDER BY b.ticker,b.session")
-            data = pd.read_sql_query(query, db, params=(snapshot["priceRevision"], *tickers, snapshot["priceStart"], snapshot["asOf"]))
+            first = max(snapshot["priceStart"], start) if start else snapshot["priceStart"]
+            data = pd.read_sql_query(query, db, params=(snapshot["priceRevision"], *tickers, first, snapshot["asOf"]))
         else:
             # Compatibility with snapshots written by the initial local preview.
             query = "SELECT ticker,session,open,high,low,close,adj_close,volume FROM bars WHERE version=?"
@@ -199,6 +201,9 @@ def load_bars(store: EvidenceStore, version: str, ticker: Optional[str] = None) 
             if ticker:
                 query += " AND ticker=?"
                 args += (ticker,)
+            if start:
+                query += " AND session>=?"
+                args += (start,)
             data = pd.read_sql_query(query + " ORDER BY ticker, session", db, params=args)
     if data.empty:
         return {}

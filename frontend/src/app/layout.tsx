@@ -1,17 +1,21 @@
 import "./globals.css";
 
 import type { Metadata } from "next";
-import type { ReactNode } from "react";
+import { Suspense, type ReactNode } from "react";
+import AppNavigation from "@/components/AppNavigation";
 
 export const metadata: Metadata = {
-  title: "S&P 500 Analyzer",
-  description: "S&P 500 movers, market peak indicators, and US multibagger screening."
+  title: "Alpha Market Research",
+  description: "S&P 500, Nasdaq-100, custom watchlists, alerts, and individual stock research."
 };
 
 export default function RootLayout({ children }: { children: ReactNode }) {
   return (
     <html lang="en">
-      <body>{children}</body>
+      <body>
+        <Suspense><AppNavigation /></Suspense>
+        {children}
+      </body>
     </html>
   );
 }

@@ -1,3 +1,10 @@
+export type Constituent = {
+  ticker: string;
+  yahooTicker: string;
+  companyName: string;
+  sector: string;
+};
+
 export type MoverRow = {
   rank: number;
   ticker: string;
@@ -36,6 +43,12 @@ export type MoversResponse = {
     missingCount: number;
     missingTickers: string[];
     computedAt: string;
+    market?: string;
+    universeLabel?: string;
+    universeVersion?: string;
+    membershipSource?: string;
+    sectorClassification?: string;
+    membershipBasis?: string;
   };
   all?: MoverRow[];
 };

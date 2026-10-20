@@ -23,17 +23,24 @@ from pydantic import BaseModel
 import app.evidence_api as api
 import app.main as main
 import app.services.research as research
+import app.services.watchlist_alerts as alerts
+import app.services.fund_filings as funds
+import app.services.terminal_options as terminal_options
+import app.services.terminal_company as terminal_company
+from tests.test_terminal_extended import option_fixture, company_fixture
+from tests.fund_fixture import sec_fixture
 from app.models import Constituent
 from app.services.evidence_data import completed_session, ingest, schedule
 from app.services.evidence_decisions import evaluate_decisions, capture_setups
 from app.services.evidence_research import COSTS, validate_baselines
 from app.services.evidence_store import EvidenceStore
+from app.services.cache import clear_all_caches
 
 EXPECTED = completed_session()
 START = (pd.Timestamp(EXPECTED) - pd.DateOffset(years=8)).date().isoformat()
 DAYS = schedule(START, EXPECTED).index
 FRAMES = {}
-for ticker, slope in [("AAPL", .0006), ("MSFT", -.0002), ("SPY", .0001)]:
+for ticker, slope in [("AAPL", .0006), ("MSFT", -.0002), ("NVDA", .0003), ("SPY", .0001)]:
     n = np.arange(len(DAYS))
     price = 40 * np.exp(n * slope + np.sin(n / 15) * .01)
     FRAMES[ticker] = pd.DataFrame({"Open": price * .998, "High": price * 1.01,
@@ -60,14 +67,35 @@ def fixture_ingest(store, tickers, **kwargs):
 
 
 api.ingest = fixture_ingest
+os.environ["SEC_USER_AGENT"] = "SyntheticNightly fixture@example.test"
+funds.sec_get = sec_fixture
+terminal_options.fetch_chain = option_fixture
+terminal_company.fetch_company = company_fixture
 main.get_sp500_constituents_cached = lambda **_: [
     Constituent(ticker=t, yahooTicker=t, companyName=f"Synthetic {t}", sector="Information Technology")
     for t in ("AAPL", "MSFT")]
+main.get_nasdaq100_constituents_cached = lambda **_: [
+    Constituent(ticker=t, yahooTicker=t, companyName=f"Synthetic {t}", sector="Technology")
+    for t in ("MSFT", "NVDA")]
 main.fetch_fmp_quote = lambda *a, **k: None
+main.fetch_close_prices = lambda tickers, start, end: pd.DataFrame({
+    ticker: FRAMES[ticker]["Close"].loc[str(start - timedelta(days=7)):str(end)] for ticker in tickers if ticker in FRAMES
+})
+main.fetch_pe_metrics = lambda tickers, **_: {ticker: {
+    "trailingPE": 20., "forwardPE": 18., "valuationSource": "Synthetic nightly fixture",
+    "valuationAsOf": EXPECTED,
+} for ticker in tickers}
 research.fetch_fmp_quote = lambda *a, **k: None
 research.fetch_ticker_info = lambda *a, **k: {"trailingPE": 20., "forwardPE": 18., "marketCap": 1e10,
     "beta": 1., "dividendYield": .01, "source": "Synthetic nightly fixture"}
 research.fetch_single_ticker_ohlcv = lambda ticker, start, end: FRAMES[ticker].loc[:str(end)].copy()
+alerts._download_raw_chunk = provider
+alerts.fetch_fundamentals = lambda ticker, refresh=False: {
+    "trailingPE": 20. if ticker in FRAMES else None,
+    "priceToSales": 3. if ticker == "AAPL" else None,
+    "retrievedAt": datetime.now(timezone.utc).isoformat(),
+    "sources": {"trailingPE": "Synthetic nightly fixture", "priceToSales": "Synthetic nightly fixture"},
+}
 
 
 class Scenario(BaseModel):
@@ -81,6 +109,9 @@ def reset_scenario(request: Scenario):
     # Every test gets a new database. No ledger deletion or production-store mutation.
     os.environ["EVIDENCE_DB_PATH"] = str(WORK / f"fixture-{uuid4().hex}.sqlite3")
     store = EvidenceStore()
+    clear_all_caches()
+    alerts.INPUT_CACHE.clear()
+    alerts.FUNDAMENTAL_CACHE.clear()
     STATE["fail"] = False
     STATE["degraded"] = request.mode == "degraded"
     if request.mode == "empty":

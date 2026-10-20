@@ -8,6 +8,7 @@ import { fetchAlphaCandidates, fetchAlphaWatchlist } from "@/lib/api";
 import { ASK_ALPHA_EXAMPLES, analyzeAlphaQuestion } from "@/lib/alphaAsk";
 import { formatMoney, formatPct } from "@/lib/format";
 import type { AlphaCandidateRow, AlphaCandidatesResponse } from "@/lib/types";
+import { loadStockLists, saveStockLists, normalizeTickerList, MAX_STOCK_LIST_SIZE, type StockWatchlist } from "@/lib/watchlists";
 
 type RiskMode = "balanced" | "aggressive" | "defensive";
 type RegimeMode = "auto" | "risk_on" | "neutral" | "risk_off";
@@ -26,12 +27,6 @@ type WatchItem = {
   invalidation: string;
 };
 
-type StockWatchlist = {
-  id: string;
-  name: string;
-  tickers: string[];
-};
-
 type AskMessage = {
   role: "user" | "assistant";
   content: string;
@@ -39,8 +34,6 @@ type AskMessage = {
 };
 
 const WATCHLIST_KEY = "alpha-watchlist-v1";
-const STOCK_LISTS_KEY = "alpha-stock-lists-v1";
-const MAX_STOCK_LIST_SIZE = 100;
 const INST_OWNERSHIP_MIN = 20;
 const INST_TRANSACTION_MIN = 10;
 const SECTOR_OPTIONS = [
@@ -121,53 +114,6 @@ function loadWatchlist(): WatchItem[] {
   }
 }
 
-function loadStockLists(): StockWatchlist[] {
-  if (typeof window === "undefined") return [];
-  try {
-    const raw = window.localStorage.getItem(STOCK_LISTS_KEY);
-    const parsed = raw ? JSON.parse(raw) : [];
-    if (!Array.isArray(parsed)) return [];
-    const cleaned = parsed
-      .map((list) => ({
-        id: String(list.id || crypto.randomUUID()),
-        name: String(list.name || "Watchlist"),
-        tickers: normalizeTickerList(Array.isArray(list.tickers) ? list.tickers : []),
-      }))
-      .filter((list) => list.tickers.length > 0);
-    return cleaned.length ? cleaned : defaultStockLists();
-  } catch {
-    return defaultStockLists();
-  }
-}
-
-function saveStockLists(items: StockWatchlist[]) {
-  if (typeof window === "undefined") return;
-  window.localStorage.setItem(STOCK_LISTS_KEY, JSON.stringify(items));
-}
-
-function defaultStockLists(): StockWatchlist[] {
-  return [
-    {
-      id: "core-growth",
-      name: "Core Growth",
-      tickers: ["AAPL", "MSFT", "NVDA", "AMZN", "GOOGL", "META", "AVGO", "TSLA"],
-    },
-  ];
-}
-
-function normalizeTickerList(raw: string[]): string[] {
-  const out: string[] = [];
-  const seen = new Set<string>();
-  for (const item of raw) {
-    const ticker = item.trim().toUpperCase().replace(/\s+/g, "");
-    if (!ticker || seen.has(ticker)) continue;
-    seen.add(ticker);
-    out.push(ticker);
-    if (out.length >= MAX_STOCK_LIST_SIZE) break;
-  }
-  return out;
-}
-
 function parseTickerInput(raw: string): string[] {
   return normalizeTickerList(raw.split(/[\s,;]+/));
 }
@@ -191,7 +137,7 @@ function defaultInvalidation(row: AlphaCandidateRow): string {
   return `Review if alpha score drops below 55 or relative strength vs SPY turns negative.`;
 }
 
-export default function AlphaCandidates() {
+export default function AlphaCandidates({ stockList }: { stockList?: StockWatchlist }) {
   const [data, setData] = useState<AlphaCandidatesResponse | null>(null);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -205,9 +151,9 @@ export default function AlphaCandidates() {
   const [institutionalFilter, setInstitutionalFilter] = useState<InstitutionalFilter>("all");
   const [expanded, setExpanded] = useState<string | null>(null);
   const [watchlist, setWatchlist] = useState<WatchItem[]>([]);
-  const [universeMode, setUniverseMode] = useState<UniverseMode>("sp500");
-  const [stockLists, setStockLists] = useState<StockWatchlist[]>([]);
-  const [selectedListId, setSelectedListId] = useState("");
+  const [universeMode, setUniverseMode] = useState<UniverseMode>(stockList ? "watchlist" : "sp500");
+  const [stockLists, setStockLists] = useState<StockWatchlist[]>(stockList ? [stockList] : []);
+  const [selectedListId, setSelectedListId] = useState(stockList?.id || "");
   const [tickerInput, setTickerInput] = useState("");
   const [newListName, setNewListName] = useState("");
   const [askInput, setAskInput] = useState("");
@@ -215,7 +161,7 @@ export default function AlphaCandidates() {
 
   useEffect(() => {
     setWatchlist(loadWatchlist());
-    const lists = loadStockLists();
+    const lists = stockList ? [stockList] : loadStockLists();
     setStockLists(lists);
     setSelectedListId(lists[0]?.id ?? "");
   }, []);
@@ -225,12 +171,12 @@ export default function AlphaCandidates() {
   }, [watchlist]);
 
   useEffect(() => {
-    if (stockLists.length > 0) saveStockLists(stockLists);
-  }, [stockLists]);
+    if (!stockList && stockLists.length > 0) saveStockLists(stockLists);
+  }, [stockLists, stockList]);
 
   const selectedList = useMemo(
-    () => stockLists.find((list) => list.id === selectedListId) ?? stockLists[0],
-    [selectedListId, stockLists],
+    () => stockList ?? stockLists.find((list) => list.id === selectedListId) ?? stockLists[0],
+    [selectedListId, stockLists, stockList],
   );
 
   const runFetch = async (opts?: { refresh?: boolean }) => {
@@ -520,7 +466,7 @@ export default function AlphaCandidates() {
         </div>
       </header>
 
-      <section className="mb-5 rounded-xl border border-slate-800 bg-slate-900/35 p-4">
+      {!stockList && <section className="mb-5 rounded-xl border border-slate-800 bg-slate-900/35 p-4">
         <div className="flex flex-col gap-4 xl:flex-row xl:items-start xl:justify-between">
           <div className="min-w-0 flex-1">
             <div className="mb-3 flex flex-wrap items-center gap-2">
@@ -664,8 +610,7 @@ export default function AlphaCandidates() {
             )}
           </div>
         </div>
-      </section>
-
+      </section>}
       {data ? (
         <div className="mb-5 grid gap-3 sm:grid-cols-2 lg:grid-cols-6">
           <Metric label="Regime" value={String(data.marketRegime.effectiveState).replace("_", " ")} detail={data.marketRegime.spyTrend} />

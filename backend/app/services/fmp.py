@@ -248,6 +248,7 @@ def fetch_fmp_research_fundamentals(symbol: str) -> dict[str, Any]:
 
     return {
         "trailingPE": ratios.get("priceToEarningsRatioTTM"),
+        "priceToSales": ratios.get("priceToSalesRatioTTM"),
         "forwardPE": forward_pe,
         "marketCap": profile.get("marketCap"),
         "beta": profile.get("beta"),

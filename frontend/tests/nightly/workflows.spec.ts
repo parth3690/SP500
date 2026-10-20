@@ -32,7 +32,7 @@ test.afterEach(async ({ page }) => {
 
 test("stale session automatically refreshes and preserves the custom universe", async ({ page }) => {
   const state = await scenario(page, "stale");
-  await page.goto("/");
+  await page.goto("/?view=today");
   await expect(page.getByText(`Prices: ${state.expectedSession}`, { exact: true })).toBeVisible();
   await expect(page.getByText("1 long setups", { exact: true })).toBeVisible();
   const data = await (await page.request.get(`${api}/api/v1/evidence`)).json();
@@ -44,7 +44,7 @@ test("stale session automatically refreshes and preserves the custom universe", 
 
 test("failed feed keeps stale plans blocked and offers bounded retry", async ({ page }) => {
   await scenario(page, "failed");
-  await page.goto("/");
+  await page.goto("/?view=today");
   await expect(page.getByText(/Automatic retry is paused/)).toBeVisible();
   const data = await (await page.request.get(`${api}/api/v1/evidence`)).json();
   expect(data.today).toHaveLength(2);
@@ -56,14 +56,14 @@ test("failed feed keeps stale plans blocked and offers bounded retry", async ({ 
 
 test("empty data remains explicit and does not trigger a full-universe download", async ({ page }) => {
   await scenario(page, "empty");
-  await page.goto("/");
+  await page.goto("/?view=today");
   await expect(page.getByText(/No market snapshot yet/)).toBeVisible();
   expect((await (await page.request.get(`${api}/api/v1/evidence`)).json()).jobs).toHaveLength(0);
 });
 
 test("decision details, filters, refresh and graph lineage remain consistent", async ({ page }) => {
   await scenario(page, "fresh");
-  await page.goto("/");
+  await page.goto("/?view=today");
   await page.getByLabel("Decision filter").selectOption("LONG SETUP");
   await expect(page.locator("tbody tr")).toHaveCount(1);
   await page.getByRole("button", { name: "Review AAPL decision", exact: true }).click();
@@ -88,15 +88,15 @@ test("decision details, filters, refresh and graph lineage remain consistent", a
 
 test("journal notes persist, model reports render, and data issues stay visible", async ({ page }) => {
   await scenario(page, "fresh");
-  await page.goto("/");
-  await page.getByRole("button", { name: "Portfolio & Journal", exact: true }).click();
+  await page.goto("/?view=today");
+  await page.getByLabel("More views").selectOption("journal");
   await page.getByRole("button", { name: "Add note", exact: true }).first().click();
   await page.getByLabel("Thesis / journal note").fill("Nightly fixture note, never production data");
   await page.getByRole("button", { name: "Save note", exact: true }).click();
   await page.getByRole("button", { name: "View note", exact: true }).first().click();
   await expect(page.getByLabel("Thesis / journal note")).toHaveValue("Nightly fixture note, never production data");
   await page.keyboard.press("Escape");
-  await page.getByRole("button", { name: "Model Health", exact: true }).click();
+  await page.getByLabel("More views").selectOption("models");
   await page.getByRole("button", { name: "Open 12-1 momentum report for 21 sessions", exact: true }).first().click();
   await expect(page.locator(".recharts-line-curve").first()).toBeVisible();
   await page.keyboard.press("Escape");

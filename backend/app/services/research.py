@@ -84,7 +84,7 @@ def _trim_history_to_end(history: pd.DataFrame, end_date: date) -> pd.DataFrame:
 def _sanitize_fundamentals(fundamentals: dict[str, Any]) -> dict[str, Any]:
     """Normalize valuation fields where non-positive ratios are not meaningful."""
     cleaned = dict(fundamentals)
-    for key in ("trailingPE", "forwardPE"):
+    for key in ("trailingPE", "forwardPE", "priceToSales"):
         cleaned[key] = _positive_number(cleaned.get(key))
     return cleaned
 
@@ -166,6 +166,7 @@ def fetch_ticker_info(yahoo_ticker: str) -> dict[str, Any]:
         yahoo_info = {
             "trailingPE": info.get("trailingPE"),
             "forwardPE": info.get("forwardPE"),
+            "priceToSales": info.get("priceToSalesTrailing12Months"),
             "marketCap": info.get("marketCap"),
             "fiftyTwoWeekHigh": info.get("fiftyTwoWeekHigh"),
             "fiftyTwoWeekLow": info.get("fiftyTwoWeekLow"),
@@ -175,12 +176,16 @@ def fetch_ticker_info(yahoo_ticker: str) -> dict[str, Any]:
         }
     except Exception:
         pass
-    if all(yahoo_info.get(key) is not None for key in ("trailingPE", "forwardPE", "marketCap", "beta")):
+    yahoo_info["fieldSources"] = {key: "Yahoo Finance" for key in
+        ("trailingPE", "forwardPE", "priceToSales") if yahoo_info.get(key) is not None}
+    if all(yahoo_info.get(key) is not None for key in ("trailingPE", "forwardPE", "marketCap", "beta", "priceToSales")):
         return _sanitize_fundamentals(yahoo_info)
     fallback = fetch_fmp_research_fundamentals(yahoo_ticker)
     for key, value in fallback.items():
         if yahoo_info.get(key) is None and value is not None:
             yahoo_info[key] = value
+            if key in ("trailingPE", "forwardPE", "priceToSales"):
+                yahoo_info["fieldSources"][key] = fallback.get("source")
     return _sanitize_fundamentals(yahoo_info)
 
 

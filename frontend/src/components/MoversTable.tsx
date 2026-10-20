@@ -1,8 +1,9 @@
 "use client";
 
-import { useMemo, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import Link from "next/link";
 import clsx from "clsx";
+import { ChevronLeft, ChevronRight } from "lucide-react";
 
 import { formatMoney, formatNumber, formatPct } from "@/lib/format";
 import type { MoverRow } from "@/lib/types";
@@ -25,9 +26,12 @@ export default function MoversTable(props: {
   rows: MoverRow[];
   variant: "gainers" | "losers" | "neutral";
   defaultSort: { key: SortKey; dir: SortDir };
+  pageSize?: number;
 }) {
   const [sortKey, setSortKey] = useState<SortKey>(props.defaultSort.key);
   const [sortDir, setSortDir] = useState<SortDir>(props.defaultSort.dir);
+  const [page, setPage] = useState(0);
+  useEffect(() => setPage(0), [props.rows, sortKey, sortDir]);
 
   const sorted = useMemo(() => {
     const copy = [...props.rows];
@@ -39,6 +43,11 @@ export default function MoversTable(props: {
     });
     return copy;
   }, [props.rows, sortKey, sortDir]);
+
+  const pageSize = props.pageSize ?? Math.max(1, sorted.length);
+  const pages = Math.max(1, Math.ceil(sorted.length / pageSize));
+  const currentPage = Math.min(page, pages - 1);
+  const visibleRows = sorted.slice(currentPage * pageSize, (currentPage + 1) * pageSize);
 
   const pctClass = (v: number) =>
     v > 0 ? "text-emerald-300" : v < 0 ? "text-rose-300" : "text-slate-200";
@@ -68,7 +77,7 @@ export default function MoversTable(props: {
   );
 
   return (
-    <div className="rounded-xl border border-slate-800 bg-slate-900/30">
+    <div className="min-w-0 rounded-lg border border-slate-800 bg-slate-900/30">
       {(props.title || props.subtitle) && (
         <div className="border-b border-slate-800 px-4 py-3">
           {props.title ? <h2 className="text-sm font-semibold text-slate-200">{props.title}</h2> : null}
@@ -92,12 +101,13 @@ export default function MoversTable(props: {
             </tr>
           </thead>
           <tbody>
-            {sorted.map((r) => (
+            {visibleRows.map((r) => (
               <tr key={`${r.ticker}-${r.rank}`} className="border-b border-slate-900/60 hover:bg-slate-950/30">
                 <td className="px-3 py-2 text-sm text-slate-300">{r.rank}</td>
                 <td className="px-3 py-2 text-sm font-semibold">
                   <Link
                     href={`/research/${encodeURIComponent(r.ticker)}`}
+                    prefetch={false}
                     className="text-sky-300 underline decoration-dotted underline-offset-2 hover:text-sky-200 transition-colors"
                   >
                     {r.ticker}
@@ -134,6 +144,19 @@ export default function MoversTable(props: {
           </tbody>
         </table>
       </div>
+
+      {props.pageSize && sorted.length > 0 ? (
+        <div className="flex items-center justify-between gap-2 border-t border-slate-800 px-4 py-2 text-xs text-slate-400">
+          <span aria-live="polite">{currentPage * pageSize + 1}-{Math.min((currentPage + 1) * pageSize, sorted.length)} of {sorted.length} stocks</span>
+          <div className="flex items-center gap-2">
+            <button type="button" aria-label="Previous stocks" title="Previous stocks" disabled={currentPage === 0}
+              className="rounded-md p-2 hover:bg-slate-800 disabled:opacity-30" onClick={() => setPage(currentPage - 1)}><ChevronLeft size={16} /></button>
+            <span>{currentPage + 1} / {pages}</span>
+            <button type="button" aria-label="Next stocks" title="Next stocks" disabled={currentPage === pages - 1}
+              className="rounded-md p-2 hover:bg-slate-800 disabled:opacity-30" onClick={() => setPage(currentPage + 1)}><ChevronRight size={16} /></button>
+          </div>
+        </div>
+      ) : null}
 
       <div className="border-t border-slate-800 px-4 py-3 text-xs text-slate-400">
         {[props.footerNote, valuationNote].filter(Boolean).join(" ")}
