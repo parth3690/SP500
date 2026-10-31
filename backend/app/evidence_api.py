@@ -23,9 +23,10 @@ router = APIRouter(prefix="/api/v1/evidence", tags=["Evidence"])
 
 
 class CommandRequest(BaseModel):
-    command: Literal["refresh", "analyze", "validate", "learn-forward", "audit"]
+    command: Literal["refresh", "repair-data", "analyze", "validate", "learn-forward", "audit"]
     tickers: list[str] = Field(default_factory=list, max_length=100)
     useActiveUniverse: bool = False
+    repairLimit: int = Field(default=60, ge=1, le=100)
     topK: int = Field(default=10, ge=1, le=100)
     spreadBps: float = Field(default=COSTS["spreadBps"], ge=0, le=500, allow_inf_nan=False)
     slippageBps: float = Field(default=COSTS["slippageBps"], ge=0, le=500, allow_inf_nan=False)
@@ -74,11 +75,16 @@ def run_command(store: EvidenceStore, job_id: str, request: CommandRequest) -> N
         snapshot = latest_snapshot(store)
         refresh = request.command == "refresh" or (
             request.command == "analyze" and snapshot is not None and needs_refresh(snapshot, completed_session()))
-        if refresh:
+        repair = request.command == "repair-data"
+        if refresh or repair:
             tickers = request.tickers
             if request.useActiveUniverse or request.command == "analyze":
                 tickers = snapshot["universe"] if snapshot and snapshot["scope"] == "custom_current_universe" else []
-            snapshot = ingest(store, tickers, progress=lambda text: store.job_update(job_id, "running", text))
+            if repair:
+                from .services.evidence_repair import repair_prices
+                snapshot = repair_prices(store, snapshot, request.repairLimit, progress=lambda text: store.job_update(job_id, "running", text))
+            else:
+                snapshot = ingest(store, tickers, progress=lambda text: store.job_update(job_id, "running", text))
             store.job_update(job_id, "running", "Computing stored observations and forward outcomes")
             rows = snapshot_observations(store, snapshot)
             store.put("observations", {"id": snapshot["id"], "createdAt": utc_now(), "rows": rows})
@@ -90,6 +96,7 @@ def run_command(store: EvidenceStore, job_id: str, request: CommandRequest) -> N
             with store.connect() as db:
                 db.execute("INSERT INTO settings VALUES ('active_snapshot', ?) ON CONFLICT(key) DO UPDATE SET value=excluded.value", (snapshot["id"],))
             result = {"dataVersion": snapshot["id"], "coveragePct": snapshot["coveragePct"],
+                      "repair": snapshot.get("repair") if repair else None,
                       "observations": len(rows), "forecastsRecorded": captured, "setupsRecorded": setups, **scoring}
         elif snapshot is None:
             raise ValueError("No stored market data. Refresh the universe first.")
@@ -123,6 +130,10 @@ def run_command(store: EvidenceStore, job_id: str, request: CommandRequest) -> N
 
 
 def create_job(store: EvidenceStore, request: CommandRequest) -> str:
+    if request.command == "repair-data":
+        recent = next((j for j in store.jobs() if j['command'] == 'repair-data' and j['status'] in ('completed','failed')), None)
+        if recent and (datetime.now(timezone.utc)-datetime.fromisoformat(recent['updated_at'])).total_seconds() < 600:
+            raise HTTPException(429, "Targeted repair cooldown: wait ten minutes before another repair job")
     key = uuid4().hex
     with store.connect() as db:
         # Bounded fetches finish well inside this lease. Recover work interrupted by a process restart.
@@ -195,6 +206,9 @@ def overview(store: EvidenceStore) -> dict:
     if snapshot:
         stale = snapshot["asOf"] != expected
         data_health = {"status": "stale" if stale else snapshot["status"], "expectedSession": expected, "snapshot": snapshot}
+        if snapshot.get("repair"):
+            from .services.evidence_repair import repair_receipts
+            data_health["repairReceipts"] = repair_receipts(store, snapshot)
     decisions = current_decisions(store, snapshot, expected)
     # Keep the scanner payload small; full checks and scenarios are available on the ticker endpoint.
     today = []

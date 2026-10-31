@@ -9,7 +9,7 @@ from .services.evidence_store import EvidenceStore
 from .services import terminal
 from .services.terminal_rules import RULES
 from .services import terminal_market, terminal_options, terminal_company, terminal_workspace
-from .services import terminal_insiders
+from .services import terminal_insiders, public_evidence
 from .alerts_api import AlertRules
 from .services.evidence_store import identity, utc_now
 from threading import Lock
@@ -269,8 +269,8 @@ class InsiderImport(BaseModel):
 
 @router.get("/insiders")
 def insiders():
-    return {"reports": EvidenceStore().list("terminal_form4", 100), "automaticFeed": False,
-            "dependency": "Verified SEC filing collection requires SEC_USER_AGENT and publication-aware archive ingestion"}
+    return {"reports": EvidenceStore().list("terminal_form4", 100), "automaticFeed": False, "refreshSupported": True, "attempts": EvidenceStore().list("terminal_insider_refresh", 25),
+            "dependency": "On-demand SEC collection with SEC_USER_AGENT; dated FMP fallback. No background feed or trade-intent inference."}
 
 
 @router.post("/insiders/import")
@@ -279,3 +279,39 @@ def import_insiders(request: InsiderImport):
         return terminal_insiders.parse_and_store(EvidenceStore(), request.xml, request.sourceUrl, request.filedDate)
     except Exception as exc:
         raise HTTPException(422, "Invalid Form 4 XML, SEC source URL, or claimed filing date; import withheld") from exc
+
+
+@router.post("/insiders/{ticker}/refresh")
+def refresh_insiders(ticker: str):
+    return provider_refresh(terminal_insiders.refresh, ticker)
+
+
+@router.get("/macro")
+def macro_evidence():
+    rows = EvidenceStore().list("terminal_macro", 1)
+    return {"report": rows[0] if rows else None}
+
+
+@router.post("/macro")
+def refresh_macro():
+    return provider_refresh(lambda store, _: public_evidence.macro_refresh(store), "SPY")
+
+
+@router.get("/activity/{ticker}")
+def public_activity(ticker: str):
+    return {"report": public_evidence.ticker_latest(EvidenceStore(), "terminal_short_volume", valid_symbol(ticker))}
+
+
+@router.post("/activity/{ticker}")
+def refresh_public_activity(ticker: str, session: Optional[str] = Query(None, pattern=r"^\d{4}-\d{2}-\d{2}$")):
+    return provider_refresh(lambda store, symbol: public_evidence.short_volume_refresh(store, symbol, session), ticker)
+
+
+@router.get("/actions/{ticker}")
+def public_actions(ticker: str):
+    return {"report": public_evidence.ticker_latest(EvidenceStore(), "terminal_actions", valid_symbol(ticker))}
+
+
+@router.post("/actions/{ticker}")
+def refresh_public_actions(ticker: str):
+    return provider_refresh(public_evidence.actions_refresh, ticker)

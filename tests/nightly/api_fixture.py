@@ -66,6 +66,15 @@ def fixture_ingest(store, tickers, **kwargs):
     return ORIGINAL_INGEST(store, tickers or ["AAPL", "MSFT"], provider=provider, **kwargs)
 
 
+# Targeted repair uses the real bounded service with deterministic daily data, never upstream HTTP.
+from app.services import evidence_repair, public_evidence
+original_repair = evidence_repair.repair_prices
+def fixture_repair(store, snapshot, limit=60, progress=lambda _:None):
+    def complete_public(symbols,start,end):
+        return pd.concat({t:FRAMES[t].loc[start:end] for t in symbols if t in FRAMES},axis=1)
+    return original_repair(store,snapshot,limit,progress,public_provider=complete_public,secondary=lambda *a:(pd.DataFrame(),[]))
+evidence_repair.repair_prices = fixture_repair
+
 api.ingest = fixture_ingest
 os.environ["SEC_USER_AGENT"] = "SyntheticNightly fixture@example.test"
 funds.sec_get = sec_fixture

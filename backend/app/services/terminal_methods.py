@@ -1,5 +1,5 @@
 """Versioned, user-visible method receipts for the independent Alpha terminal."""
-VERSION = "terminal-methods-v2"
+VERSION = "terminal-methods-v3"
 TECHNICAL = "https://www.fidelity.com/learning-center/trading-investing/technical-analysis/technical-indicator-guide/macd"
 NUMPY = "https://numpy.org/doc/stable/reference/generated/numpy.quantile.html"
 SEC = "https://www.sec.gov/rules-regulations/staff-guidance/division-investment-management-frequently-asked-questions/frequently-asked-questions-about-form-13f"
@@ -150,3 +150,34 @@ GLOSSARY = {
     "Basis point": "One hundredth of a percentage point: 25 bps is 0.25%, deducted once as the selected round-trip cost.",
     "Event / state": "An event fires at a crossing or episode entry; a state can hold over many sessions. Neither implies independent observations.",
 }
+
+METHODS.update({
+    'macro_sources': method('Dated US macro context', 'Official FRED balance-sheet levels, rates and yield-curve spread with observation dates.',
+        'Provides independently labeled public context when global-liquidity or crash-model inputs are unavailable.',
+        'WALCL and WTREGEN: millions USD, weekly; RRPONTSYD: billions USD, business daily; DGS10/T10Y2Y: percent/percentage points. Each capture retains its source URL, observation date, retrieval time and failed-source checks.',
+        'Latest finite observation on or before today, without forward fill or cross-frequency arithmetic. Stale after 14 calendar days for weekly series, seven for daily series. Example: 4.2 in DGS10 means a 4.2% yield, not 4.2% expected stock return.',
+        'US monetary and rate context; differences in units and dates prohibit interpreting the displayed levels as a single global liquidity measure.',
+        ['Observation date is not publication time; latest revised data is display-only.', 'No inferred crash probability, signal promotion or historical vintage reconstruction.'],
+        ['Public FRED CSV access, optional FRED_API_KEY fallback; individual source failures remain visible.'], [{'label':'FRED series documentation','url':'https://fred.stlouisfed.org/series/WALCL'}]),
+    'public_activity': method('FINRA reported short-sale volume', 'Completed-session aggregate off-exchange short-sale activity, not block tape.',
+        'Offers a public, auditable alternative context while individual TRF block prints remain unavailable.',
+        'FINRA consolidated TRF/ADF CNMS file for the exact completed session, source URL/hash/version and captured time. FINRA normally posts by 6pm ET; a completed market session may precede publication.',
+        'Short volume percent = ShortVolume / TotalVolume * 100. ShortExemptVolume is included in ShortVolume; do not add it again. Example: 40 short, including 5 exempt, out of 100 reported shares = 40%, not 45%.',
+        'Activity on covered reporting facilities only. A 40% reading does not mean 40% short interest, net selling or bearish conviction.',
+        ['Excludes exchange volume; no direction, dealer ownership, blocks or unusualness inferred.', 'No alternate session fill; missing row/file explicitly unavailable. Release time unknown; display-only.'],
+        ['FINRA public completed-session file; no paid tape or FMP substitute is assumed.'], [{'label':'FINRA daily files and publication policy','url':'https://www.finra.org/finra-data/browse-catalog/short-sale-volume-data/daily-short-sale-volume-files'}, {'label':'FINRA file field layout','url':'https://www.finra.org/sites/default/files/DailyShortSaleVolumeFileLayout.pdf'}]),
+    'corporate_actions': method('Dated corporate actions', 'Provider dividend event dates/amounts and split ratios.',
+        'Makes publicly available event evidence inspectable when corporate action inputs are missing.',
+        'Yahoo actions first, FMP dividends/splits fallback per event family. Capture time, event date, units and source URL remain separate; dividend currency is unconfirmed.',
+        'Positive source dividends or split ratios only. FMP split ratio = numerator / denominator. Example: 4 / 1 records a 4-for-1 split; it does not multiply an adjusted chart again.',
+        'Display-only event records, with incomplete history possible. Does not certify upcoming-event safety or option deliverables.',
+        ['Publication timestamps unknown; no historical feature joins, price rewriting or assignment-risk approval.', 'Future provider dates are schedules, not completed distributions. Zero/missing rows remain unavailable.'],
+        ['Yahoo public access or existing FMP endpoint entitlement.'], [{'label':'FMP data documentation','url':'https://site.financialmodelingprep.com/developer/docs'}]),
+})
+METHODS['company']['inputs'] = 'SEC companyfacts direct quarterly US-GAAP USD facts first; FMP quarterly statements fill missing fields only with compatible period/currency; Yahoo last fallback for empty statement families. FMP earnings and current annual analyst estimates are dated captures. Each field carries source, units, period end, filed date where supplied and observed time. Filed/accepted metadata is not original point-in-time availability.'
+METHODS['company']['limitations'] = ['Latest restated statements and analyst estimates are display-only; no point-in-time or revision-history backtest.', 'SEC cash flow YTD facts are not relabeled as quarters; missing quarters remain missing unless a quarterly provider supplies them.', 'Missing/cross-currency/gappy periods block screens. Dividend/EPS split normalization across reporting periods is unverified.']
+METHODS['insiders']['inputs'] = 'On-demand recent SEC submissions plus up to five verified complete-submission archives when SEC_USER_AGENT is configured; dated FMP insider transactions fallback. Manual XML remains separately unverified. Transaction date, filing date, SEC acceptance metadata when present and capture time are distinct.'
+METHODS['insiders']['limitations'] = ['No scheduled feed or complete historical coverage. FMP links/filing dates are provider-reported, not independently authenticated; derivative classification is unknown for FMP rows.', 'No direction or z-score for anonymous blocks. Manual imports and all current captures are excluded from historical models.', 'Amendments remain separate; footnotes and multiple-owner attribution require source review.']
+
+METHODS['options']['limitations'].append('Cboe delayed quote-table automated extraction is prohibited by its published notice (reviewed 2026-10-20); no scraper or access-control bypass is used. Existing Yahoo captures remain provider-dependent.')
+METHODS['options']['references'].append({'label':'Cboe quote-table access notice','url':'https://www.cboe.com/delayed_quotes/PRO/quote_table'})

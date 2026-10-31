@@ -19,7 +19,7 @@ def option_fixture(ticker="AAPL"):
              "volume": 20, "contractSize": "REGULAR", "lastTradeDate": datetime.now(timezone.utc)}], []
 
 
-def company_fixture(ticker="AAPL"):
+def company_fixture(ticker="AAPL", store=None):
     periods = []
     for i, end in enumerate(pd.date_range("2022-03-31", periods=12, freq="QE")):
         periods.append({"periodEnd": end.date().isoformat(), "availableAt": None,

@@ -11,7 +11,7 @@ import { pct, type Forecast, type Lineage } from "@/lib/evidence";
 import { terminalRequest, type Fundamentals, type StudyParams, type TerminalContext, type TerminalStudy, type TerminalTicker } from "@/lib/terminal";
 import { loadStockLists, type StockWatchlist } from "@/lib/watchlists";
 import { fundMoney, type FundCatalog } from "@/lib/funds";
-import { Rotation, Company, OptionsDesk, Workspace, InsiderReceipts } from "./TerminalModules";
+import { Rotation, Company, OptionsDesk, Workspace, InsiderReceipts, MacroContext, PublicActivity, CorporateActions } from "./TerminalModules";
 
 const PriceChart = dynamic(() => import("./TerminalCharts").then(module => module.PriceChart), { ssr: false });
 const StudyCharts = dynamic(() => import("./TerminalCharts").then(module => module.StudyCharts), { ssr: false });
@@ -70,7 +70,7 @@ function Market({ context, select }: { context: TerminalContext; select: (ticker
         <div className="mt-3 flex flex-wrap gap-3">{row.members.map(ticker => <button key={ticker} className="font-mono text-sky-300" onClick={() => select(ticker)}>{ticker}</button>)}</div>
       </details>)}</div>
     </section>
-    <Rotation context={context} select={select} />
+    <Rotation context={context} select={select} /><MacroContext context={context} />
   </>;
 }
 
@@ -104,7 +104,7 @@ function Ticker({ data, context, lookback, setLookback }: { data: TerminalTicker
         <div className="grid grid-cols-2 gap-5 sm:grid-cols-5">{Object.entries(fundamentals.fields).map(([name, item]) => <div key={name}><p className="text-xs text-slate-400">{{ trailingPE: "Trailing P/E", forwardPE: "Forward P/E", priceToSales: "P/S", marketCap: "Market cap", beta: "Provider beta" }[name]}</p>
           <p className="mt-1 text-lg font-medium">{item.value == null ? "Unavailable" : name === "marketCap" ? fundMoney(item.value) : item.value.toFixed(2)}</p><p className="mt-1 text-xs text-slate-500">{item.source}</p></div>)}</div></> : <p className="py-4 text-sm text-slate-400">No fundamental snapshot stored for {data.ticker}.</p>}
     </section>
-    <Company context={context} ticker={data.ticker} />
+    <Company context={context} ticker={data.ticker} /><CorporateActions ticker={data.ticker} context={context} /><PublicActivity ticker={data.ticker} context={context} />
   </>;
 }
 
@@ -213,7 +213,7 @@ function Disclosures({ context }: { context: TerminalContext }) {
   const [error, setError] = useState("");
   useEffect(() => { const abort = new AbortController(); terminalRequest<FundCatalog>("", abort.signal, undefined, "/api/funds").then(setCatalog).catch(e => { if (!abort.signal.aborted) setError(message(e)); }); return () => abort.abort(); }, []);
   return <section><h2 className="text-lg font-semibold">Institutional disclosures</h2><TerminalInfo method={context.methods.disclosures} receipt="Shared fund filing store; each manager link opens its own report dates and source receipt." />
-    <p className="my-4 text-sm text-amber-200">Automatic off-exchange tape and Form 4 feeds are not connected. No buying or selling direction is inferred.</p>
+    <p className="my-4 text-sm text-amber-200">On-demand SEC / FMP insider collection is available below. Licensed off-exchange block tape remains unavailable. No buying or selling direction is inferred.</p>
     {error && <p role="alert" className="text-sm text-amber-200">{error}</p>}
     <ul className="grid gap-x-6 divide-y divide-slate-800 md:grid-cols-2">{catalog?.funds.map(fund => <li key={fund.cik} className="py-3"><Link href={`/research/funds?cik=${fund.cik}`} prefetch={false} className="flex items-center justify-between gap-3 text-sm text-sky-300"><span>{fund.name}<span className="mt-1 block text-xs text-slate-500">{fund.filings[0]?.reportDate ?? "Not loaded"}</span></span><span className="text-xs text-slate-300">{fundMoney(fund.summary?.reportedValue)} <ArrowRight size={14} className="ml-2 inline" /></span></Link></li>)}</ul>
     <InsiderReceipts context={context} />
@@ -346,7 +346,7 @@ export default function ResearchTerminal() {
     <nav aria-label="Terminal sections" className="my-6 flex flex-wrap gap-x-5 gap-y-3 border-b border-slate-800 text-sm">{tabs.map(item => <Link key={item.id} href={href(item.id)} scroll={false} prefetch={false} aria-current={tab === item.id ? "page" : undefined} className={`border-b-2 pb-3 ${tab === item.id ? "border-sky-400 text-sky-300" : "border-transparent text-slate-400"}`}>{item.label}</Link>)}</nav>
     {context && <div key={`${context.snapshot?.id}:${scope}:${ticker}`}>
       {tab === "market" && <Market context={context} select={symbol => navigate("ticker", symbol)} />}
-      {tab === "ticker" && (data ? <Ticker key={`${data.ticker}:${data.dataVersion}:${lookback}`} data={data} context={context} lookback={lookback} setLookback={setLookback} /> : <p role="status" className="text-sm text-slate-400">{tickerLoading ? "Loading ticker evidence..." : "Ticker evidence unavailable. Load a valid symbol in the stored snapshot."}</p>)}
+      {tab === "ticker" && (data ? <Ticker key={`${data.ticker}:${data.dataVersion}:${lookback}`} data={data} context={context} lookback={lookback} setLookback={setLookback} /> : <><p role="status" className="text-sm text-slate-400">{tickerLoading ? "Loading ticker evidence..." : "Ticker price evidence unavailable. Load a valid symbol in the stored snapshot; independent dated company sources remain available below."}</p>{!tickerLoading&&<><Company key={`company:${ticker}`} context={context} ticker={ticker}/><CorporateActions key={`actions:${ticker}`} context={context} ticker={ticker}/><PublicActivity key={`activity:${ticker}`} context={context} ticker={ticker}/></>}</>)}
       {tab === "history" && <HistoryLab context={context} ticker={ticker} />}
       {tab === "options" && <OptionsDesk context={context} ticker={ticker} realizedVol={data?.options.realizedVolatilityPct} />}
       {tab === "disclosures" && <Disclosures context={context} />}

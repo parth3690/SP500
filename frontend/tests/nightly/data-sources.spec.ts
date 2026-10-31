@@ -1,0 +1,63 @@
+import {test,expect} from '@playwright/test';
+const api=process.env.ALPHA_TEST_API!;
+const captured='2026-10-20T12:00:00Z';
+const receipt={id:'fixture-source',provider:'fred',endpoint:'WALCL',createdAt:captured,sourceUrl:'https://fred.stlouisfed.org/series/WALCL',status:'ready',reason:null};
+test.beforeEach(async({page})=>{await page.request.post(`${api}/__test__/scenario`,{data:{mode:'fresh'}});});
+test('public macro shows observation date separately from capture, units and learning Info',async({page})=>{
+  const report={id:'fixture-macro',createdAt:captured,rows:[{series:'WALCL',label:'Federal Reserve total assets',unit:'Millions of USD',value:42,asOf:'2026-10-14',observedAt:captured,sourceUrl:receipt.sourceUrl,stale:false,reason:null}],sources:[receipt],limitations:['Latest revisions; display only.']};
+  await page.route('**/api/v1/terminal/macro',r=>r.fulfill({json:r.request().method()==='GET'?{report:null}:report}));
+  await page.goto('/terminal');
+  await expect(page.getByText('No macro capture stored. Fetch explicitly.')).toBeVisible();
+  await page.getByRole('button',{name:'Fetch public macro data',exact:true}).click();
+  await expect(page.getByRole('cell',{name:'2026-10-14',exact:true})).toBeVisible();
+  await expect(page.getByRole('cell',{name:'Millions of USD',exact:true})).toBeVisible();
+  await page.getByText('Info: Dated US macro context',{exact:true}).click();
+  await expect(page.getByText('4.2% expected stock return.',{exact:false})).toBeVisible();
+  await page.getByText('Sources, dates & fallback checks',{exact:true}).click();
+  await expect(page.getByRole('link',{name:'fred · WALCL'})).toHaveAttribute('href',receipt.sourceUrl);
+});
+test('FINRA failure preserves requested session and exact reason without substituting prior date',async({page})=>{
+  const reason='HTTP 403: credentials, entitlement or rate limit; no access bypass attempted';
+  const report={createdAt:captured,asOf:'2026-10-19',source:{...receipt,provider:'finra',endpoint:'2026-10-19',status:'unavailable',reason,sourceUrl:'https://cdn.finra.org/equity/regsho/daily/CNMSshvol20261019.txt'},row:null,reason,limitations:[]};
+  await page.route('**/api/v1/terminal/activity/AAPL',r=>r.fulfill({json:r.request().method()==='GET'?{report:null}:report}));
+  await page.goto('/terminal?tab=ticker&ticker=AAPL');
+  await page.getByRole('button',{name:'Fetch FINRA volume',exact:true}).click();
+  await expect(page.getByText(reason,{exact:true}).first()).toBeVisible();
+  await expect(page.locator('p').filter({hasText:'Session 2026-10-19 · captured'})).toBeVisible();
+  await page.getByText('Info: FINRA reported short-sale volume',{exact:true}).click();
+  await expect(page.getByText('40%, not 45%.',{exact:false})).toBeVisible();
+});
+test('insider FMP fallback displays source checks and provider verification state',async({page})=>{
+  const source={...receipt,provider:'sec',endpoint:'tickers',status:'unavailable',reason:'SEC_USER_AGENT requires a real contact email'};
+  const report={id:'fixture-insider',ticker:'AAPL',source:'FMP insider-trading/search',verified:false,claimedFiledDate:'2026-10-02',sourceUrl:'https://www.sec.gov/Archives/edgar/data/320193/123/filing-index.htm',rejected:0,derivativeTransactionsExcluded:0,owners:[{name:'Fixture CFO',officerTitle:'CFO',director:false,officer:true}],transactions:[{date:'2026-10-01',code:'P',acquiredDisposed:'A',shares:10,price:20,notional:200}]};
+  let loaded=false;
+  await page.route('**/api/v1/terminal/insiders',r=>r.fulfill({json:{reports:loaded?[report]:[],attempts:loaded?[{ticker:'AAPL',createdAt:captured,status:'display_only',failures:[source.reason],sources:[source]}]:[]}}));
+  await page.route('**/api/v1/terminal/insiders/AAPL/refresh',r=>{loaded=true;return r.fulfill({json:{status:'display_only'}});});
+  await page.goto('/terminal?tab=disclosures');
+  await page.getByRole('button',{name:'Fetch insider disclosures',exact:true}).click();
+  await expect(page.getByRole('cell',{name:'Fixture CFO CFO',exact:true})).toBeVisible();
+  await expect(page.getByRole('link',{name:'Provider / manual unverified · 2026-10-02',exact:true})).toBeVisible();
+  await expect(page.getByText(source.reason,{exact:true}).first()).toBeVisible();
+});
+test('date-only earnings retain their source calendar day without a timezone shift',async({page})=>{
+  await page.route('**/api/v1/terminal/company/AAPL',r=>r.fulfill({json:{report:{id:'fixture-company',ticker:'AAPL',createdAt:captured,stale:false,source:'FMP earnings',currency:'USD',status:'partial',failures:[],sources:[],periods:[],earnings:[{providerTime:'2026-11-02',epsEstimate:2,epsActual:null,surprisePct:null,timeConfirmed:false}],estimates:[]}}}));
+  await page.goto('/terminal?tab=ticker&ticker=AAPL');
+  await expect(page.getByRole('cell',{name:'2026-11-02 (time unknown)',exact:true})).toBeVisible();
+  await expect(page.getByRole('cell',{name:'11/1/2026, 6:00:00 PM',exact:true})).toHaveCount(0);
+});
+test('Data Health repairs only failed stored histories and preserves active custom scope',async({page})=>{
+  await page.request.post(`${api}/__test__/scenario`,{data:{mode:'degraded'}});
+  await page.goto('/?view=data');
+  await page.getByRole('button',{name:'Repair failed price histories',exact:true}).click();
+  await expect(page.getByText('repair-data / completed /',{exact:false}).first()).toBeVisible({timeout:30000});
+  const data=await (await page.request.get(`${api}/api/v1/evidence`)).json();
+  expect(data.dataHealth.snapshot.scope).toBe('custom_current_universe');
+  expect(data.dataHealth.snapshot.universe).toEqual(['AAPL','MSFT']);
+  expect(data.dataHealth.snapshot.repair.attempted).toEqual(['MSFT']);
+  expect(data.dataHealth.snapshot.repair.repaired).toEqual(['MSFT']);
+  expect(data.dataHealth.snapshot.repair.scopeChanged).toBe(false);
+  await page.getByText('Dated repair receipts (1)',{exact:true}).click();
+  await expect(page.getByRole('link',{name:'yahoo source',exact:true})).toBeVisible();
+  await page.getByText('Info: Targeted source repair',{exact:true}).click();
+  await expect(page.getByText('invented pre-listing history.',{exact:false})).toBeVisible();
+});

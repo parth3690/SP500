@@ -123,6 +123,9 @@ export type Evidence = {
     status: string;
     expectedSession: string;
     snapshot: Snapshot | null;
+    repairReceipts?: {id:string;ticker:string;createdAt:string;classification:string[];adopted:boolean;reason:string|null;
+      checks:{provider:string;quality?:{status:string;asOf:string|null;rows:number;issues:string[]};reason?:string}[];
+      sources:{id:string;provider:string;sourceUrl:string;createdAt:string;status:string;reason:string|null}[]}[];
   };
   modelHealth: {
     forecastCount: number;

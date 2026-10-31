@@ -249,7 +249,7 @@ def _fetch_low_minus_high_pe_6m() -> dict[str, Any]:
             "note": "Proxy: VLUE − IVW 6m return (ppt)",
         }
     except Exception as exc:
-        return {"value": None, "state": "unknown", "fetched": False, "note": str(exc)}
+        return {"value": None, "state": "unknown", "fetched": False, "note": "Public provider request failed; check source access/configuration"}
 
 
 def _download_close(symbol: str, *, period: str = "1y") -> Optional[pd.Series]:
@@ -453,9 +453,9 @@ def fetch_all_market_conditions() -> dict[str, Any]:
                     "value": None,
                     "state": "unknown",
                     "fetched": False,
-                    "note": str(exc),
+                    "note": "Public provider request failed; check source access/configuration",
                 }
-                warnings.append(f"{cid}: {exc}")
+                warnings.append(f"{cid}: public provider request failed; check source access/configuration")
 
     manual_predicates = {
         "cb_consumer_confidence": lambda v: v > 110,

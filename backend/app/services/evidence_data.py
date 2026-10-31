@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 from datetime import datetime, timedelta, timezone
+import os
 from functools import lru_cache
 from typing import Any, Callable, Optional
 
@@ -114,28 +115,55 @@ def ingest(store: EvidenceStore, tickers: list[str], *, progress: Callable[[str]
     symbols = list(dict.fromkeys(["SPY", *tickers]))
     start = (pd.Timestamp(expected) - pd.DateOffset(years=8)).date().isoformat()
     end = (pd.Timestamp(expected) + pd.Timedelta(days=1)).date().isoformat()
-    frames, health = {}, []
+    frames, health, source_captures = {}, [], []
+    fallback_left = max(0, min(20, int(os.getenv("FMP_EVIDENCE_FALLBACK_MAX_TICKERS", "5"))))
     for offset in range(0, len(symbols), 50):
         batch = symbols[offset:offset + 50]
         progress(f"Fetching {offset + 1}-{offset + len(batch)} of {len(symbols)} symbols")
-        raw = provider(batch, start, end)
-        if len(batch) > 1 and not isinstance(raw.columns, pd.MultiIndex):
+        try:
+            raw = provider(batch, start, end)
+        except Exception:
+            if provider is not _download_raw_chunk:
+                raise
+            raw = pd.DataFrame()
+        if not raw.empty and len(batch) > 1 and not isinstance(raw.columns, pd.MultiIndex):
             raise ValueError("Multi-symbol response has no ticker labels; snapshot withheld")
         for ticker in batch:
             clean, quality = normalize_bars(_extract(raw, ticker), expected, start)
-            health.append({"ticker": ticker, **quality})
+            provider_name = SOURCE
+            if quality["status"] != "ready" and provider is _download_raw_chunk and fallback_left and os.getenv("FMP_API_KEY", "").strip():
+                from .public_evidence import adjusted_price_fallback
+                fallback_left -= 1
+                progress(f"Checking dated adjusted FMP fallback for {ticker}")
+                try:
+                    alternative, captures = adjusted_price_fallback(store, ticker, start, end)
+                    source_captures.extend(captures)
+                    checked, alternate_quality = normalize_bars(alternative, expected, start)
+                    # Replace a whole series only when coverage improves; never stitch return legs across providers.
+                    if not checked.empty and (alternate_quality["status"] == "ready" or clean.empty):
+                        clean, quality = checked, alternate_quality
+                        provider_name = "FMP non-split raw + dividend-adjusted EOD"
+                except Exception:
+                    quality["issues"].append("Adjusted FMP fallback failed provider/identity/quality checks")
+            health.append({"ticker": ticker, "source": provider_name, **quality})
             if not clean.empty:
                 frames[ticker] = clean
     if "SPY" not in frames:
         raise ValueError("SPY benchmark data is missing. The previous snapshot has been preserved.")
+    return persist_snapshot(store, frames, health, universe, members, scope, expected, start, symbols, source_captures, progress)
+
+
+def persist_snapshot(store, frames, health, universe, members, scope, expected, start, symbols, source_captures, progress=lambda _: None, repair=None):
     rows = [(ticker, day.date().isoformat(), *map(float, values))
             for ticker, frame in sorted(frames.items()) for day, values in zip(frame.index, frame.to_numpy())]
     data_version = identity({"source": SOURCE, "universe": universe, "scope": scope, "members": members,
-                             "bars": rows, "quality": health, "asOf": expected})
+                             "bars": rows, "quality": health, "asOf": expected, "sourceCaptures": [s["id"] for s in source_captures]})
+    if repair is not None:
+        data_version = identity([data_version, repair])
     ready = sum(q["status"] == "ready" for q in health)
     snapshot = {
-        "id": data_version, "createdAt": utc_now(), "asOf": expected, "source": SOURCE,
-        "scope": scope, "universe": universe, "members": members,
+        "id": data_version, "createdAt": utc_now(), "asOf": expected, "source": "Yahoo daily; bounded adjusted FMP fallback (per-symbol sources below)",
+        "scope": scope, "universe": universe, "members": members, "sourceCaptures": [s["id"] for s in source_captures],
         "requested": len(symbols), "available": len(frames), "ready": ready,
         "coveragePct": round(ready / len(symbols) * 100, 1), "symbols": health,
         "status": "ready" if ready == len(symbols) else "degraded", "barCount": len(rows),
@@ -146,6 +174,8 @@ def ingest(store: EvidenceStore, tickers: list[str], *, progress: Callable[[str]
                         "Corporate action details and point-in-time fundamentals are not stored",
                         "Fallback daily feed; broker quotes and options chains are unavailable"],
     }
+    if repair is not None:
+        snapshot["repair"] = repair
     progress(f"Persisting {len(rows):,} verified price rows and quality findings")
     with store.connect() as db:
         existing = db.execute("SELECT 1 FROM records WHERE kind='snapshot' AND id=?", (data_version,)).fetchone()
@@ -172,7 +202,10 @@ def ingest(store: EvidenceStore, tickers: list[str], *, progress: Callable[[str]
                                "VALUES (?,?,?,?,?,?,?,?,?,?)", changes)
             snapshot["priceRevision"] = db.execute("SELECT coalesce(max(id),0) FROM bar_revisions").fetchone()[0]
             store.insert(db, "snapshot", snapshot)
-        store.edge(db, "dataset", data_version, "fetched_from", "source", "yahoo_daily", {"name": SOURCE})
+        yahoo_used = any(q.get("source", SOURCE) == SOURCE and q["ticker"] in frames for q in health)
+        store.edge(db, "dataset", data_version, "fetched_from" if yahoo_used else "attempted_source", "source", "yahoo_daily", {"name": SOURCE})
+        for source in source_captures:
+            store.edge(db, "dataset", data_version, "derived_from", "public_capture", source["id"], {"sourceUrl": source["sourceUrl"], "checkedAt": source["createdAt"]})
         store.edge(db, "dataset", data_version, "validated_by", "quality", f"quality:{data_version}",
                    {"ready": ready, "requested": len(symbols), "asOf": expected})
     return store.get("snapshot", data_version) or snapshot

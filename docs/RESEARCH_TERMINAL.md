@@ -1,3 +1,12 @@
+> Source coverage update, 2026-10-20: see [Data Coverage](DATA_COVERAGE.md) for the
+> whole-app inventory and live access checks. Company statements now use SEC/FMP/Yahoo
+> field-level provenance; earnings/current estimates have a dated FMP path. Insider receipts
+> support on-demand SEC collection with FMP fallback. New US FRED context, corporate actions
+> and exact-session FINRA short-sale aggregates are separate display-only evidence modules.
+> SEC identity is not configured in the checked local environment; FMP fallbacks were checked.
+> Licensed blocks, historical executable options, publication-time fundamentals and calibrated
+> forecasts remain blocked. There is no scheduled automatic feed.
+
 # Research Terminal: Implementation And Coverage
 
 Updated October 19, 2026. Independent Alpha implementation at `/terminal`; seven internal sections,
@@ -36,7 +45,7 @@ Live provider success is not implied by fixture tests. Missing fields stay null 
 | Trend / momentum / market internals | Working | Canonical regime/checks, above-SMA50/200 breadth, advances/declines and evaluated denominators. Not independent model votes. |
 | Forecast 3/10/20, crash risk, consensus, model velocity | Input/evidence blocked | No eligible calibrated model or immutable forecasts for those vendor concepts. Existing 21-session paper policy and health remain separate; no fake vote/probability blend. |
 | Volatility envelope / stress / extremes | Consolidated | Stored historical distributions, realized volatility and rule conditions. No calibrated tail-risk score or copied percentile composite. |
-| Macro regime / global liquidity / omen | Partial | QQQ/SPY, HYG/IEF, GLD/SPY ratios when both exact-session series exist. Official release-vintage liquidity inputs and independently validated omen model absent. |
+| Macro regime / global liquidity / omen | Partial | QQQ/SPY, HYG/IEF, GLD/SPY ratios when both exact-session series exist. Dated public FRED US balance-sheet/rate observations are available separately with units and source clocks. Global release-vintage liquidity and independently validated omen model remain absent. |
 | Index Rankings | Working | Canonical excess/volatility ranking and local scope order. |
 | Index Sectors | Working | Equal-weight sector excess, membership receipts and daily participation. |
 | Sector Visuals / Sector Index | Working | 5/10/20/63-session reconstructed sector ranks, member rank changes and drilldown. Current-membership limitation explicit. |
@@ -50,7 +59,7 @@ Live provider success is not implied by fixture tests. Missing fields stay null 
 | Cross Asset | Working | Trigger and outcome symbols separated; exact-session next-open target/SPY outcomes and missing-target count. No nearest-date fill. Cash-index return proxies not silently substituted. |
 | Seasonality | Working | Complete months or half-months, mean/median, sample count, odd/even/excluded-year filters and complete-year overlays. No future full-year direction conditioning. |
 | Quant | Working | Versioned default-rule firing feed across all 43 rules for the chosen pre-holdout ticker history; no forecast meaning. |
-| Single Company | Working, provider-dependent | Quarterly statement table, current ratios, unknown currency/publication warnings, immutable capture. Current restated data is never a historical model input. |
+| Single Company | Working, provider-dependent | SEC-first/FMP-fallback quarterly statements with per-field units/currency/filing/source dates, current ratios, original-publication warnings and immutable captures. Current restated data is never a historical model input. |
 | Leaders & Value: all nine boards | Working, provider-dependent | Revenue/net-income/operating-income/EPS/operating-cash-flow growth; margin, turnaround, positive trailing PE<20, acceleration. Quarter or TTM; missing/gappy/nonpositive bases withheld. First 100 selected names, stored data only. |
 | Earnings Calendar | Working, provider-dependent | Ticker and selected-universe provider dates/actuals/estimates plus exact-event estimate capture changes. Timing unconfirmed; not original announcement/revision availability history. |
 | Options Book | Working, research only | Explicit on-demand public capture, up to four nearest-30-day expiries within 180 days, OI sums and coverage. No executable order book/dealer inventory. |
@@ -61,7 +70,9 @@ Live provider success is not implied by fixture tests. Missing fields stay null 
 | Premium Boards / Lookup / rich-cheap dimensions | Research substitute | High-IV credit or low-IV debit condition receipts, puts/calls, configurable DTE/IV/OI/spread/fee. Bid-side credit, ask-side debit, bounded long-option and cash-secured-put scenarios. Not fair-value rich/cheap or expected return. |
 | IV rank/percentile, bleed, reference-strike record, multi-leg target room | Input/evidence blocked | Dated quote/spot/OI history, verified deliverables, event/assignment inputs and net option outcomes absent. No IV-rank percentiles, win rates or time-value claims invented. |
 | Off-exchange Daily Leaderboard / ticker receipts | Input blocked | No licensed TRF prints, venue/reporting timestamps or historical baseline. No synthetic blocks or inferred buy/sell direction. |
-| Insider Buys | Working manual path; auto blocked | Bounded Form 4 XML import, source URL/hash, owner/role search, code-P acquisition filter, dates/notional, rejection/derivative counts. Source/filed date explicitly unverified. Automatic publication-aware SEC collection requires configuration/access. |
+| Insider Buys | Working on-demand SEC/FMP path plus manual receipts | Bounded Form 4 XML import, source URL/hash, owner/role search, code-P acquisition filter, dates/notional, rejection/derivative counts. Direct SEC download and acceptance metadata distinguish verified archives from provider/manual filing-date claims. FMP derivative classification remains unknown. On-demand SEC collection requires configuration/access; dated FMP fallback is implemented. No scheduled feed. |
+| Corporate actions | Working, provider-dependent | Dated Yahoo dividend/split observations, FMP fallback by family, event/source/capture clocks. Display only; no deliverable or adjustment approval. |
+| FINRA aggregate context | Working, public-source-dependent | Exact-session short-sale and total reported volume, exempt subset, source/check dates; explicit prior-session selection. Separate from blocks, positions and direction. |
 | Fund disclosures | Working, SEC-dependent | Existing 25-manager + VARA 13F page, source links, reconciliation, positions and security/option separation. |
 | Desk / Watchlist | Consolidated | Server-revisioned lists (30 lists, 100 symbols each), pinned section shortcuts, explicit browser import/copy, export/restore staging and 409 conflict guard. No duplicate 28-card engine. |
 | Alerts | Working | Explicit saved-data scans, deduplicated immutable condition observations, kind/unread filters, explicit idempotent acknowledgement. No auto-read mutation, push or trading actions. |

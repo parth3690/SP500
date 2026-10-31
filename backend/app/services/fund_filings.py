@@ -40,7 +40,7 @@ def contact_configured() -> bool:
 def sec_get(url: str) -> str:
     """Only fixed SEC endpoints; serial traffic capped below the SEC fair-access limit."""
     global _LAST_REQUEST
-    if not re.fullmatch(r"https://(?:data\.sec\.gov/submissions/[A-Za-z0-9.-]+\.json|www\.sec\.gov/Archives/edgar/data/\d+/\d+/[A-Za-z0-9.-]+\.txt)", url):
+    if not re.fullmatch(r"https://(?:data\.sec\.gov/submissions/[A-Za-z0-9.-]+\.json|data\.sec\.gov/api/xbrl/companyfacts/CIK\d{10}\.json|www\.sec\.gov/files/company_tickers\.json|www\.sec\.gov/Archives/edgar/data/\d+/\d+/[A-Za-z0-9.-]+\.(?:txt|xml))", url):
         raise ValueError("Unsupported SEC document URL")
     agent = sec_agent()
     archive = "/Archives/" in url

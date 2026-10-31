@@ -5,7 +5,7 @@ from datetime import datetime, timezone
 from .evidence_store import identity, utc_now
 from .terminal_options import numeric
 
-VERSION = "terminal-company-v1"
+VERSION = "terminal-company-v2"
 FIELDS = {"revenue": "Total Revenue", "netIncome": "Net Income", "operatingIncome": "Operating Income", "eps": "Diluted EPS",
           "operatingCashFlow": "Operating Cash Flow", "freeCashFlow": "Free Cash Flow", "cash": "Cash And Cash Equivalents", "debt": "Total Debt"}
 
@@ -19,7 +19,7 @@ def signed(value):
         return None
 
 
-def fetch_company(ticker):
+def fetch_yahoo_company(ticker):
     import yfinance as yf
     stock = yf.Ticker(ticker)
     frames, failures = [], []
@@ -51,31 +51,80 @@ def fetch_company(ticker):
     return sorted(periods.values(), key=lambda row: row["periodEnd"], reverse=True), earnings, failures
 
 
+
+def fetch_company(ticker, store=None):
+    from .evidence_store import EvidenceStore
+    from .public_evidence import company_sources
+    periods, earnings, sources, estimates = company_sources(store or EvidenceStore(), ticker)
+    failures = [f"{s['provider']} {s['endpoint']}: {s['reason']} (checked {s['createdAt']})" for s in sources if s['reason']]
+    # Yahoo is the last public fallback. Do not merge unknown Yahoo units into SEC/FMP periods.
+    if not periods or not earnings:
+        try:
+            public_periods, public_earnings, public_failures = fetch_yahoo_company(ticker)
+            from .public_evidence import receipt
+            observed = utc_now()
+            yahoo = {"key": identity(["yahoo-company",ticker,VERSION]), "createdAt": observed, "ingestedAt": observed,
+                     "provider": "yahoo", "endpoint": "quarterly-company", "sourceUrl": f'https://finance.yahoo.com/quote/{ticker}/financials/',
+                     "availableAt": None, "displayOnly": True, "historicalUseAllowed": False,
+                     "status": "ready" if public_periods or public_earnings else "unavailable", "reason": None if public_periods or public_earnings else "No quarterly records or events returned",
+                     "data": {"periods": public_periods, "earnings": public_earnings}, "version": VERSION}
+            yahoo["id"] = identity(yahoo)
+            (store or EvidenceStore()).put("public_capture", yahoo)
+            sources.append(receipt(yahoo))
+            if not periods:
+                periods = public_periods
+                for row in periods:
+                    row['currency'] = None
+                    row['fieldEvidence'] = {k: {'source': 'Yahoo Finance', 'sourceUrl': f'https://finance.yahoo.com/quote/{ticker}/financials/', 'observedAt': observed, 'dataVersion': yahoo['id'], 'availableAt': None, 'unit': None, 'historicalUseAllowed': False} for k,v in row['fields'].items() if v is not None}
+            if not earnings:
+                earnings = [{**e, 'source': 'Yahoo Finance', 'sourceUrl': f'https://finance.yahoo.com/quote/{ticker}/analysis/'} for e in public_earnings]
+            failures.extend(public_failures)
+        except Exception:
+            failures.append('Yahoo company fallback unavailable')
+    for row in periods:
+        row['fields'] = {k: row['fields'].get(k) for k in FIELDS}
+    return periods, earnings, failures, sources, estimates
+
+
 def latest(store, ticker):
     with store.connect() as db:
         row = db.execute("SELECT payload FROM records WHERE kind='terminal_company' AND json_extract(payload,'$.ticker')=? ORDER BY created_at DESC, rowid DESC LIMIT 1", (ticker,)).fetchone()
     result = json.loads(row[0]) if row else None
     if result:
+        attempt = store.list("terminal_company_attempt", 100)
+        result["latestAttempt"] = next((a for a in attempt if a["ticker"] == ticker), None)
         result["stale"] = (datetime.now(timezone.utc)-datetime.fromisoformat(result["createdAt"])).total_seconds() > 86400
     return result
 
 
 def refresh(store, ticker):
     previous = latest(store, ticker)
-    periods, earnings, failures = fetch_company(ticker)
+    fetched = fetch_company(ticker, store)
+    periods, earnings, failures = fetched[:3]
+    sources, estimates = fetched[3:] if len(fetched) > 3 else ([], None)
     prior_events = {e["providerTime"]: e for e in previous["earnings"]} if previous else {}
     for event in earnings:
         prior = prior_events.get(event["providerTime"])
         event["estimateCaptureChange"] = event["epsEstimate"]-prior["epsEstimate"] if prior and event["epsEstimate"] is not None and prior["epsEstimate"] is not None else None
     result = {"ticker": ticker, "createdAt": utc_now(), "version": VERSION, "periods": periods, "earnings": earnings,
               "failures": failures, "displayOnly": True, "publicationTimeKnown": False,
-              "source": "Yahoo Finance via yfinance; restated latest snapshots, publication times unavailable",
-              "currency": None, "status": "unavailable" if not periods and not earnings else "partial"}
+              "source": "; ".join(sorted({e.get("source", "Yahoo Finance") for p in periods for e in p.get("fieldEvidence", {}).values()} | {e.get("source", "Yahoo Finance") for e in earnings})) or "Yahoo Finance via yfinance",
+              "sources": sources, "estimates": estimates["data"] if estimates else [],
+              "estimateSource": {k:v for k,v in estimates.items() if k != "data"} if estimates else None,
+              "historicalUseAllowed": False,
+              "currency": next(iter({p.get("currency") for p in periods})) if len({p.get("currency") for p in periods}) == 1 else None, "status": "unavailable" if not periods and not earnings else "partial"}
+    attempt = {"ticker": ticker, "createdAt": result["createdAt"], "failures": failures, "sources": sources, "status": result["status"]}
+    attempt["id"] = identity(attempt)
+    store.put("terminal_company_attempt", attempt)
+    if previous and not periods and not earnings:
+        return {**previous, "latestAttempt": attempt}
     result["priorCapture"] = previous["id"] if previous else None
     result["id"] = identity(result)
     with store.connect() as db:
         store.insert(db, "terminal_company", result)
-        store.edge(db, "terminal_company", result["id"], "fetched_from", "source", "yahoo_company", {"retrievedAt": result["createdAt"]})
+        store.edge(db, "terminal_company", result["id"], "fetched_from", "source", "company_providers", {"retrievedAt": result["createdAt"]})
+        for source in sources:
+            store.edge(db, "terminal_company", result["id"], "derived_from", "public_capture", source["id"])
         if previous:
             store.edge(db, "terminal_company", result["id"], "compared_to", "terminal_company", previous["id"])
     return {**result, "stale": False}
@@ -100,7 +149,7 @@ def boards(store, tickers, mode="quarter"):
             return sum(p["fields"][key] for p in part)
         from datetime import date
         contiguous = all(60 <= (date.fromisoformat(a["periodEnd"])-date.fromisoformat(b["periodEnd"])).days <= 120 for a,b in zip(periods,periods[1:]))
-        if not contiguous:
+        if not contiguous or len({p.get("currency") for p in periods}) > 1:
             # A missing quarter invalidates comparisons, including across adjacent block boundaries.
             periods = []
         current = {k: aggregate(k, 0) for k in FIELDS}

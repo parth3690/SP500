@@ -4,6 +4,39 @@ A local full-stack market research app for finding, ranking, and reviewing equit
 
 This project is a research and decision-support tool. It is not financial advice, a broker, or an execution system.
 
+## Verified data coverage (2026-10-20)
+
+The README was reconciled with the implemented source paths on October 20, 2026. For all
+modules, original gaps, public sources, FMP fallbacks, access checks, dates and remaining limits,
+see [Data Coverage](docs/DATA_COVERAGE.md). That report distinguishes working adapters from
+sources actually reachable with this checkout's configuration.
+
+New on-demand terminal data paths provide SEC-first quarterly statement evidence with FMP
+fallback, FMP earnings/current estimates, SEC/FMP insider disclosures, public US macro series,
+corporate actions, and FINRA reported short-sale volume. The evidence pipeline also has a bounded
+adjusted FMP EOD fallback when Yahoo history fails. Each dataset has source/date/version receipts;
+current fundamentals, estimates, macro revisions and disclosures remain display-only. FINRA
+aggregates are separate context and do not replace licensed block tape or show net direction.
+
+Bounded AAPL checks confirmed existing FMP access to quarterly statements, earnings, annual
+estimates, insider search and raw/adjusted daily prices. All five public FRED series, AAPL corporate actions and the exact-session FINRA file were reachable. The full AAPL company and insider capture paths were also checked. SEC
+contact identity is not configured, so direct SEC statement/insider/archive collection is implemented
+but not claimed connected. Configure a real `SEC_USER_AGENT` to enable direct requests; upstream
+access can still fail. No purchase or paid plan change is required by the app.
+
+On **2026-10-20**, active snapshot `9d5f0bcca803e12b47dbb02c` has **488 of 503 stocks**
+passing unchanged quality checks, plus SPY (97.0% overall). The stale October 16 active snapshot
+was replaced without changing market scope. FMP repaired four histories during normal refresh and
+36 more in an explicit targeted job that checked all 51 remaining failures against public/FMP data.
+The remaining 15 are four short histories, ten large-move review flags and one extensive
+invalid/gappy history; source/candidate receipts show the exact dates and failures. These are dated
+snapshot results, not a guarantee of future coverage. Live approval remains NO TRADE.
+
+
+Options dealer ownership, historical executable chains, original publication-time statement/
+estimate histories, calibrated probabilities, authenticated broker positions and actual fills remain
+unavailable. They cannot be supplied by substituting a current FMP observation.
+
 ## Evidence Workspace
 
 The primary navigation has four entries:
@@ -35,7 +68,7 @@ data only; SPY is the benchmark. Refresh uses the existing shared evidence pipel
 the active universe used by Today. Previous immutable snapshots remain selectable. A ticker not
 loaded in the selected universe has an explicit single-ticker-plus-SPY load action.
 
-History Lab stores all 43 independently defined setup-rule studies, with configurable windows,
+History Lab supports stored studies for 43 independently defined setup rules, with configurable windows,
 thresholds, minimum gaps, cross-asset targets, 5/21/63-session horizons and costs. Each rule has its
 own formula, event/state semantics and example. It displays next-open/forward-close returns,
 unconditional comparison, sample/overlap/missing counts, matched historical paths, complete-month
@@ -45,13 +78,12 @@ descriptive research records, not original forecasts, purged out-of-sample valid
 probabilities. The bootstrap does not predict today's stock price.
 
 Market adds cached daily breadth, sector rotation and exact-session macro price ratios when present.
-Ticker adds captured quarterly statements, nine shared fundamental screens, provider earnings dates
-and estimate capture changes. Publication times are unknown; none enters historical forecasts.
+Ticker adds SEC/FMP/Yahoo captured quarterly statements with field-level source/units/filing dates, nine shared fundamental screens, FMP/provider earnings dates, current annual estimates and estimate capture changes. Original publication times remain unknown; none enters historical forecasts. On-demand corporate actions and FINRA off-exchange short-sale volume provide separate dated context. Market adds public FRED US balance-sheet and rate observations; no global-liquidity or crash-model claim.
 
 Options provides explicit public-chain capture, OI/IV surfaces, capture changes, comparisons, archives
 and high-IV credit/low-IV debit condition screens. Quote/OI/spot clocks and dealer ownership are not
 inferred; every contract remains ineligible for trading. Disclosures reuse 13F and add a labeled,
-unverified Form 4 XML receipt workflow. Workspace adds server-revisioned lists, pins, backup/restore
+manual Form 4 XML receipt workflow plus on-demand SEC collection and dated FMP insider fallback. Manual/provider links remain explicitly unverified when not directly downloaded from SEC. Workspace adds server-revisioned lists, pins, backup/restore
 and deduplicated saved-data alerts with explicit acknowledgement. Existing browser lists are preserved.
 
 Licensed TRF tape, executable historical options/Greeks, point-in-time statements/membership,
@@ -178,11 +210,18 @@ Run from `backend` after installing `requirements.txt`:
 
 ```bash
 .venv/bin/python -m app.evidence_worker refresh --tickers AAPL,MSFT,NVDA
+.venv/bin/python -m app.evidence_worker repair-data
 .venv/bin/python -m app.evidence_worker analyze
 .venv/bin/python -m app.evidence_worker validate
 .venv/bin/python -m app.evidence_worker learn-forward
 .venv/bin/python -m app.evidence_worker audit
 ```
+
+`repair-data` always preserves the active snapshot's universe and metadata. It retries only failed
+histories, public first then FMP, with a default 60-symbol work limit (API maximum 100), a ten-minute
+fetch-work deadline and a ten-minute job cooldown. Data Health exposes the action, Info explanation
+and dated per-ticker source/candidate receipts. No failed series becomes eligible unless every
+existing quality check passes. The CLI loads `backend/.env`, matching the API's source setup.
 
 Omit `--tickers` on refresh for the current S&P 500. That universe is **not** historical membership.
 The local database defaults to `backend/data/evidence.sqlite3` (gitignored); `EVIDENCE_DB_PATH`
@@ -267,7 +306,7 @@ watchlists and browser journals are preserved and have not been imported as forw
 
 ### Institutional Scanner
 
-- Uses the alpha candidate engine, then adds stricter institutional validation.
+- Uses the alpha candidate engine, then adds heuristic historical checks and assumed stress scenarios.
 - Walk-forward validation on 20-day forward returns.
 - Bull, base, bear, and high-volatility scenario simulation.
 - Transaction-cost and slippage assumptions.
@@ -388,7 +427,7 @@ The intended direction is to make every recommendation traceable from data sourc
 | Charts | Plotly.js on the research page, Recharts on dashboard views |
 | Data access | Yahoo Finance, optional Financial Modeling Prep, FRED/public CSV fallbacks |
 | Caching | In-memory TTL caches via `cachetools` |
-| Persistence | Browser localStorage for watchlists, agent history, and forward journals |
+| Persistence | Append-only SQLite price revisions, snapshots, sources, studies, forecasts, outcomes, lineage and server workspace; browser localStorage for legacy lists/history |
 
 ## Repo Layout
 
@@ -400,7 +439,7 @@ backend/
     services/
       alpha.py                    Alpha scoring, trade plans, signal backtests
       agent_bot.py                AI-style recommendations and journals
-      institutional_scanner.py    Institutional validation, simulation, trade gates
+      institutional_scanner.py    Heuristic scanner checks, simulation, trade gates
       nyse_smid_agent.py          NYSE SMID scanning universe
       research.py                 Ticker research payloads
       market_conditions.py        Market indicator fetch/manual logic
@@ -439,6 +478,7 @@ frontend/
 cd backend
 python3 -m venv .venv
 source .venv/bin/activate
+cp .env.example .env  # first setup only; preserve existing private configuration
 pip install -r requirements.txt
 uvicorn app.main:app --reload --host 127.0.0.1 --port 8000
 ```
@@ -457,6 +497,8 @@ npm install
 cp .env.example .env.local
 npm run dev
 ```
+
+The active local preview checked on 2026-10-20 is [http://127.0.0.1:3002/terminal](http://127.0.0.1:3002/terminal), using an explicit API base of `http://127.0.0.1:8002`. The private frontend API base now matches port 8002 for subsequent restarts. See [activation details](docs/DATA_COVERAGE.md#local-activation-and-verification). These are current preview ports, separate from first-setup defaults below.
 
 By default the frontend runs at [http://localhost:3000](http://localhost:3000). If you use backend port `8001`, set this in `frontend/.env.local`:
 
@@ -481,10 +523,13 @@ npm run dev -- -p 3001
 | `MAX_RANGE_DAYS` | `366` | Maximum allowed movers date range. |
 | `CONSTITUENTS_TTL_SECONDS` | `86400` | Current index constituents cache TTL. |
 | `MOVERS_TTL_SECONDS` | `900` | Movers cache TTL. |
-| `FMP_API_KEY` | empty | Financial Modeling Prep key for live quote/fundamental enrichment. |
-| `FMP_API_BASE` | `https://financialmodelingprep.com/stable` | Override for the FMP base URL. |
-| `FRED_API_KEY` | empty | FRED key for market indicator data. |
-| `SEC_USER_AGENT` | `AlphaMarketResearch/1.0` | App name plus real contact email required for automated 13F holdings downloads. |
+| `FMP_API_KEY` | empty | Existing FMP key for quote/ratios, statements, earnings/estimates, disclosures, actions and price fallback. Per-endpoint entitlement required. |
+| `FMP_API_BASE` | `https://financialmodelingprep.com/stable` | Override for existing legacy FMP adapters. New dated captures use the allowlisted official stable host. |
+| `FRED_API_KEY` | empty | FRED key for market indicators and official API fallback after public macro CSV failure. |
+| `SEC_USER_AGENT` | `AlphaMarketResearch/1.0` | Real app/contact identity for direct 13F, quarterly facts and Form 4 collection. Not configured in the checked environment; no fabricated contact. |
+| `FMP_EVIDENCE_FALLBACK_MAX_TICKERS` | `5` | Residual evidence symbols using paired raw/adjusted FMP EOD; clamped 0–20, zero disables. |
+| `EVIDENCE_DB_PATH` | `backend/data/evidence.sqlite3` | Local append-only source/price/journal/workspace SQLite. |
+| `PRELOAD_DASHBOARD` | `false` | Startup full-index preload; leave off for bounded on-demand use. |
 | `MARKET_cb_consumer_confidence` | empty | Manual market indicator override. |
 | `MARKET_cb_net_pct_stocks_higher` | empty | Manual market indicator override. |
 | `MARKET_sell_side_indicator` | empty | Manual market indicator override. |
@@ -522,6 +567,21 @@ npm run dev -- -p 3001
 | `POST` | `/api/v1/terminal/fundamentals/{ticker}` | Fetch and persist current display-only valuation fields. |
 | `POST` | `/api/v1/terminal/studies` | Compute/store a versioned pre-holdout study; parameters include data version, ticker, horizon, rule, threshold and cost. |
 | `GET` | `/api/v1/terminal/studies/{id}` | Retrieve the original immutable study. |
+| `GET/POST` | `/api/v1/terminal/company/{ticker}` | Read or explicitly capture quarterly statements, earnings and current estimates, with per-field provenance. |
+| `GET` | `/api/v1/terminal/company/boards` | Read nine shared screens over stored company captures. |
+| `GET/POST` | `/api/v1/terminal/macro` | Read or capture dated public FRED US context. |
+| `GET/POST` | `/api/v1/terminal/actions/{ticker}` | Read or capture provider dividend and split events. |
+| `GET/POST` | `/api/v1/terminal/activity/{ticker}` | Read or capture exact-session FINRA reported short-sale volume; POST accepts explicit `?session=YYYY-MM-DD`. |
+| `GET` | `/api/v1/terminal/insiders` | Stored SEC/provider/manual receipts and dated collection attempts. |
+| `POST` | `/api/v1/terminal/insiders/{ticker}/refresh` | Bounded SEC collection with FMP fallback; no scheduled feed. |
+| `POST` | `/api/v1/terminal/insiders/import` | Separately labeled manual XML receipt import. |
+| `GET` | `/api/v1/terminal/market` | Stored daily breadth/rotation reconstruction and exact-session ratios. |
+| `GET/POST` | `/api/v1/terminal/options/{ticker}` | Read or capture public-chain research; trading eligibility remains false. |
+| `GET` | `/api/v1/terminal/options/compare` | Compare up to four stored ticker captures with separate clocks. |
+| `GET/POST` | `/api/v1/terminal/workspace` | Read or revision-check/save server lists and pins. |
+| `GET` | `/api/v1/terminal/events` | Read saved condition observations without marking seen. |
+| `POST` | `/api/v1/terminal/events/scan` | Evaluate stored data and append deduplicated condition events. |
+| `POST` | `/api/v1/terminal/events/seen` | Explicitly acknowledge event IDs. |
 | `GET` | `/api/move-finder` | Move-finder endpoint for large move setups. |
 | `GET` | `/api/alpha-candidates` | Ranked S&P 500 alpha candidates. |
 | `POST` | `/api/alpha-watchlist` | Ranked alpha candidates for a supplied watchlist of up to 100 tickers. |
@@ -558,7 +618,7 @@ npm run build
 
 ## Suggested Backtest Roadmap
 
-The current app includes signal-level and institutional-style validation. A true portfolio backtest can be added as a dedicated Backtest Lab without making the app heavy:
+The current app includes descriptive signal diagnostics and legacy heuristic scanner checks; these do not establish institutional or calibrated validation. A true portfolio backtest can be added as a dedicated Backtest Lab without making the app heavy:
 
 1. Define a strategy contract: universe, rebalance cadence, holding period, score threshold, top N, risk mode, regime mode, transaction cost, slippage, and benchmark.
 2. Build a daily feature matrix using only data available at each signal date.
@@ -570,7 +630,7 @@ The current app includes signal-level and institutional-style validation. A true
 
 ## Deployment
 
-The app can be deployed with a split frontend/backend setup:
+The current app is a single-user local service. Authentication and access controls are required before exposing mutable journal, import, workspace and refresh APIs online. A hosting split would use:
 
 - Backend: Render, Railway, Fly.io, or another Python/FastAPI host.
 - Frontend: Vercel, Netlify, or another Next.js host.

@@ -152,7 +152,7 @@ visible with the failure. Complete-submission imports provide a transparent, man
 
 ### Research Terminal (2026-10-19)
 
-`terminal_api.py` exposes 19 HTTP operations. `terminal.py` composes existing snapshots, decisions, model health,
+`terminal_api.py` exposes 26 HTTP operations after the dated-source extension. `terminal.py` composes existing snapshots, decisions, model health,
 indicators and the fundamentals adapter. It does not introduce another ingestion/ranking engine.
 `terminal_methods.py` is a versioned explanation registry for eighteen method families and a glossary;
 `terminal_rules.py` adds 43 rule-specific formulas, examples and parameter definitions.
@@ -207,3 +207,40 @@ These are descriptive trials, not purged CV, calibrated intervals, independent s
 Reference APIs reviewed: [purgedcv](https://github.com/eslazarev/purged-cross-validation),
 [exchange_calendars](https://github.com/gerrymanoim/exchange_calendars), and
 [yfinance download](https://ranaroussi.github.io/yfinance/reference/api/yfinance.download.html).
+
+## Dated public evidence extension (2026-10-20)
+
+`public_evidence.py` is the shared bounded source-capture layer for allowlisted SEC companyfacts,
+FMP quarterly statements/earnings/estimates/insider disclosures/actions/raw+adjusted prices,
+FRED public CSV/API, and FINRA daily short-sale aggregates. It appends `public_capture` records
+and source/failed-check edges to the existing SQLite store. Company, macro, corporate-action,
+short-volume and insider report records link back to captures. SEC requests reuse the existing
+fair-access lock; keys are server-managed and excluded from saved URLs/errors.
+
+All new current/restated disclosures and macro/fundamental observations are explicitly display-only.
+The exception is revised historical EOD prices: a bounded residual fallback joins FMP non-split raw
+and dividend-adjusted observations on exact symbol/session, then passes the existing quality gates
+before replacing a whole Yahoo series. Default cap is five symbols per evidence refresh (two
+requests each); no cross-provider return-leg stitching or unadjusted-close-as-adjusted assumption.
+
+Terminal GETs for `/macro`, `/activity/{ticker}`, `/actions/{ticker}` and `/insiders` read stored
+records only. Explicit POSTs capture data; `/insiders/{ticker}/refresh` tries direct SEC then FMP.
+Company GET/POST and shared boards reuse the extended field provenance contract. New UI Info
+methods live in `terminal_methods.py`; source timestamps and access failures are displayed beside
+values. `docs/DATA_COVERAGE.md` inventories primary and legacy source gaps and actual live access.
+The terminal now has 26 HTTP operations. No runtime dependency or graph server was added.
+
+
+### Targeted failed-history repair
+
+`evidence_repair.py` reuses the same immutable snapshot persistence and normalization checks as
+normal ingestion. The existing evidence command contract adds `repair-data` / `repairLimit`:
+public retries only failed symbols (25-symbol batches), then paired FMP raw/dividend-adjusted
+whole-series candidates, default maximum 60 failed symbols / absolute API limit 100. A ten-minute
+fetch-work deadline, provider backoffs and job cooldown bound work. Ready histories, membership,
+scope, benchmark, old price revisions, journal and risk/calibration gates are preserved.
+
+`price_repair_attempt` records pin original/candidate quality and adoption. New snapshots link
+back to their original dataset and source captures. The evidence GET expands only safe receipt
+metadata for Data Health; raw response bodies and credentials are excluded. The CLI reads the
+same backend dotenv configuration as the API. Data Health supplies the action and learning Info.

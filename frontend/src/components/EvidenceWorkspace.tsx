@@ -141,7 +141,7 @@ export default function EvidenceWorkspace({ view }: { view: EvidenceView }) {
     setError("");
     try {
       const tickers =
-        scope === "custom" ? symbols.split(/[\s,;]+/).filter(Boolean) : [];
+        command !== "repair-data" && scope === "custom" ? symbols.split(/[\s,;]+/).filter(Boolean) : [];
       if (command === "refresh" && scope === "custom" && !tickers.length)
         throw new Error("Enter at least one ticker for a custom universe");
       if (tickers.length > 100)
@@ -474,7 +474,10 @@ export default function EvidenceWorkspace({ view }: { view: EvidenceView }) {
                   <Activity size={16} />
                   Audit data
                 </button>
+                <button type="button" disabled={busy || !snapshot || snapshot.asOf !== data.dataHealth.expectedSession} className={buttonClass} onClick={() => void run("repair-data")} aria-label="Repair failed price histories"><RefreshCw size={16}/>Repair failed histories (max 60)</button>
               </form>
+              <details className="mb-5 border-l-2 border-slate-700 pl-3 text-xs text-slate-400"><summary className="cursor-pointer text-sky-300">Info: Targeted source repair</summary><p className="mt-3">Purpose: repair failed daily histories in the active stored universe. The backend retries public Yahoo history for at most 60 failed symbols, then tries paired raw/dividend-adjusted FMP series where needed. It replaces a whole series only when every existing session, OHLCV, adjustment and history-length check passes. Example: a valid replacement for one missing session can clear that gate; a newly listed stock still cannot gain invented pre-listing history.</p><p className="mt-2">Scope and originals are preserved. New fetch work stops at a ten-minute deadline; bounded in-flight requests can finish afterward. Another repair job has a ten-minute cooldown. Provider denial/rate limits back off without bypass. Each attempted ticker has dated source versions, prior/candidate quality and an adoption receipt. Source repairs are not forecasts, model validation or trade approval. Refresh stale prices before repairing.</p></details>
+              {!!data.dataHealth.repairReceipts?.length&&<details className="mb-5 text-xs text-slate-400"><summary className="cursor-pointer text-sky-300">Dated repair receipts ({data.dataHealth.repairReceipts.length})</summary><div className="mt-3 max-h-96 overflow-auto"><table className="evidence-table"><thead><tr><th>Ticker</th><th>Original flags</th><th>Public / FMP checks</th><th>Source captures</th><th>Outcome</th></tr></thead><tbody>{data.dataHealth.repairReceipts.map(r=><tr key={r.id}><td>{r.ticker}</td><td>{r.classification.join(", ")}</td><td>{r.checks.map((c,i)=><p key={i}>{c.provider}: {c.quality?`${c.quality.status}; as of ${c.quality.asOf??"unknown"}; ${c.quality.rows} rows; ${c.quality.issues.join("; ")}`:c.reason}</p>)}</td><td>{r.sources.map(s=><p key={s.id}><a className="text-cyan-300 underline" href={s.sourceUrl} target="_blank" rel="noreferrer">{s.provider} source</a> · {new Date(s.createdAt).toLocaleString()} · {s.status}{s.reason?` · ${s.reason}`:""}</p>)}</td><td>{r.adopted?"Whole series adopted; all quality checks passed":r.reason}</td></tr>)}</tbody></table></div></details>}
               <div className="mb-6 grid grid-cols-2 gap-5 md:grid-cols-4">
                 <Stat label="Data status">{data.dataHealth.status}</Stat>
                 <Stat label="Ready / requested">

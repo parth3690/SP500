@@ -73,7 +73,7 @@ test("unavailable contracts and disclosures are truthful, journal notes persist"
   await expect(page.getByText("Unknown quote age blocks execution", { exact: false })).toBeVisible();
   await page.getByRole("link", { name: "Disclosures", exact: true }).click();
   await expect(page.getByRole("link", { name: "Situational Awareness", exact: false })).toHaveAttribute("href", "/research/funds?cik=0002045724");
-  await expect(page.getByText("Automatic off-exchange tape and Form 4 feeds are not connected.", { exact: false })).toBeVisible();
+  await expect(page.getByText("On-demand SEC / FMP insider collection is available below.", { exact: false })).toBeVisible();
   await page.getByRole("link", { name: "Journal & Health", exact: true }).click();
   await expect(page.getByRole("heading", { name: "AAPL forward journal", exact: true })).toBeVisible();
   await page.getByLabel("Terminal journal note", { exact: true }).fill("Terminal note from isolated regression");

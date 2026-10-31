@@ -101,3 +101,20 @@ decisions were inferred from the prompt's unfilled placeholders.
 - Persist personal workspace revisions transactionally and preserve browser lists unless explicitly copied. Deduplicate condition observations from existing alert functions; acknowledgement is a separate idempotent action and reading does not mark seen.
 - Keep manual Form 4 XML clearly unauthenticated. Reject entities/DTD/oversize/malformed inputs and retain raw source hashes. Missing SEC contact/access and licensed TRF tape remain explicit external gates.
 - Preserve the five credential-free reference documents and maintain an exhaustive module/rule/desk coverage matrix. Do not describe source-dependent or evidence-blocked functionality as fully live or validated.
+
+## ADR 013: Dated public evidence and explicit FMP fallbacks (2026-10-20)
+
+- Resolve whole-app source gaps through shared backend captures before adding scores. Official SEC quarterly facts precede compatible FMP fields; FMP earnings/current estimates and insider disclosures extend coverage. Yahoo remains a last empty-family company fallback and first corporate-action source.
+- New captures preserve safe source URLs, units/currency, event/period/filing metadata, retrieval/ingestion dates, raw versions, failed attempts and graph edges. Current/restated statements, estimates, macro observations and disclosures remain display-only even when a filing date exists.
+- Keep SEC contact identity honest and share fair-access limits. Only allowlisted sources; bounded bodies, one transient retry, caching and access/rate backoff. Never save API keys to source URLs/errors. Endpoint entitlements can differ; one endpoint denial is not evidence every FMP dataset is unavailable.
+- Add exact-session FINRA short-sale aggregates as a separately labeled public context, not licensed blocks or inferred direction. Add US FRED balance-sheet/rate context without inventing a global liquidity formula. Backend Info explains methods, date semantics, examples and limits.
+- Evidence prices may use a bounded whole-series FMP raw/dividend-adjusted fallback only after exact-symbol/session joins and existing quality checks. Current fundamentals never enter that historical pipeline. No executable options quotes, dealer positions, calibrated probabilities or personal holdings are manufactured.
+- Preserve previous usable company captures after a wholly failed refresh; show the new dated failure. GET routes stay offline; POST fetches are explicit. No background scans, orders, runtime dependency, push, commit or paid-plan change is part of this work.
+- Keep an app-wide original-gap → source/fallback → implemented/connected status → date → limitations matrix in `docs/DATA_COVERAGE.md` and reconcile README claims with it.
+
+- Follow-up repair evidence on 2026-10-20: add a separate explicit bounded failed-history job,
+  rather than treating the normal five-symbol fallback default as an external access barrier.
+  Preserve active membership/scope, original revisions and all QC thresholds. Checking all 51
+  failures public-first/FMP-second repaired 36 and raised ready stocks from 452 to 488; the
+  remaining 15 are documented source-corroborated history/QC limits. Safe dated candidate receipts
+  explain successful retrieval without falsely implying that every series passed validation.
