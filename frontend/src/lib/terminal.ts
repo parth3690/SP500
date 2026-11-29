@@ -18,7 +18,9 @@ export type SetupRule = { id: string; title: string; formula: string; window: nu
 export type Fundamentals = { id: string; ticker: string; createdAt: string; status: string; stale: boolean;
   fields: Record<string, { value: number | null; source: string; sourceAsOf: null; availableAt: null }> };
 export type TerminalTicker = { ticker: string; dataVersion: string; asOf: string | null; status: string; price: number | null;
-  chart: { session: string; close: number | null; sma50: number | null; sma200: number | null; rsi: number | null }[];
+  chart: { session: string; close: number | null; sma50: number | null; sma200: number | null; weeklySma200?: number | null; rsi: number | null; macd?: number | null; signal?: number | null; histogram?: number | null; liquidityDollarVolume20?: number | null }[];
+  chartRules?: { version: string; buyLevel: number | null; buyMet: boolean | null; sellLevel: number | null; sellMet: boolean | null; swingLow: number | null; swingHigh: number | null; lowSession: string | null; highSession: string | null };
+  indicators?: { weeklySma200?: number | null; weeklySma200DistancePct?: number | null; weeklySma200AsOf?: string | null; version: string; asOf: string | null; rsi: number | null; macd: number | null; signal: number | null; histogram: number | null; liquidityDollarVolume20: number | null };
   decision: Observation | null; quality: Quality | null; fundamentals: Fundamentals | null;
   options: { status: string; contracts: never[]; missing: string[]; realizedVolatilityPct: number | null } };
 export type StudyParams = { dataVersion: string; ticker: string; horizon: number; rule: string; threshold: number; costBps: number;

@@ -108,13 +108,17 @@ function FundFilings() {
   const [sizeFilter, setSizeFilter] = useState(false);
   const [group, setGroup] = useState("all");
   const controller = useRef<AbortController | null>(null);
+  const catalogSequence = useRef(0);
   const fileInput = useRef<HTMLInputElement>(null);
 
   const loadCatalog = useCallback(async (signal: AbortSignal) => {
+    const sequence = ++catalogSequence.current;
     try {
       const result = await fundRequest<FundCatalog>("", signal);
-      if (!signal.aborted) { setCatalog(result); setCatalogError(""); }
-    } catch (e) { if (!signal.aborted) setCatalogError(e instanceof Error ? e.message : "Fund directory unavailable"); }
+      if (!signal.aborted && sequence === catalogSequence.current) { setCatalog(result); setCatalogError(""); }
+    } catch (e) {
+      if (!signal.aborted && sequence === catalogSequence.current) setCatalogError(e instanceof Error ? e.message : "Fund directory unavailable");
+    }
   }, []);
 
   const load = useCallback(async (target: string, selected: string | null, mode: "read" | "refresh" | "import", content?: string) => {

@@ -14,6 +14,7 @@ import { fundMoney, type FundCatalog } from "@/lib/funds";
 import { Rotation, Company, OptionsDesk, Workspace, InsiderReceipts, MacroContext, PublicActivity, CorporateActions } from "./TerminalModules";
 
 const PriceChart = dynamic(() => import("./TerminalCharts").then(module => module.PriceChart), { ssr: false });
+const IndicatorCharts = dynamic(() => import("./TerminalCharts").then(module => module.IndicatorCharts), { ssr: false });
 const StudyCharts = dynamic(() => import("./TerminalCharts").then(module => module.StudyCharts), { ssr: false });
 const PathsChart = dynamic(() => import("./TerminalCharts").then(module => module.PathsChart), { ssr: false });
 const field = "min-w-0 rounded-md border border-slate-700 bg-slate-900 px-3 py-2 text-sm outline-none focus:border-sky-400";
@@ -91,7 +92,36 @@ function Ticker({ data, context, lookback, setLookback }: { data: TerminalTicker
     <section aria-labelledby="terminal-ticker-title"><div className="flex flex-wrap items-center justify-between gap-3"><h2 id="terminal-ticker-title" className="text-lg font-semibold">{data.ticker} · {money(data.price)} <span className="text-xs font-normal text-slate-400">daily close {data.asOf}</span></h2>
       <select aria-label="Price chart history" className={field} value={lookback} onChange={e => setLookback(Number(e.target.value))}><option value={126}>6 months</option><option value={252}>1 year</option><option value={756}>3 years</option></select></div>
       <TerminalInfo method={context.methods.ticker} receipt={`${context.snapshot?.source}; ${data.asOf}; ${data.dataVersion}`} />
-      {data.chart.length ? <PriceChart data={data.chart} /> : <p className="py-6 text-sm text-amber-200">No stored prices for this symbol.</p>}
+      {data.chart.length ? <PriceChart data={data.chart} rules={data.chartRules} /> : <p className="py-6 text-sm text-amber-200">No stored prices for this symbol.</p>}
+      <div className="my-4 rounded-lg border border-slate-800 p-3" aria-label="200-week moving average tracker">
+        <h3 className="text-sm font-semibold text-pink-300">200-week MA tracker</h3>
+        <p className="mt-2 text-sm">{data.indicators?.weeklySma200 == null ? "Unavailable · requires 200 complete weekly closes." : <>Adjusted level <strong>{money(data.indicators.weeklySma200)}</strong> · adjusted price distance <strong>{pct(data.indicators.weeklySma200DistancePct ?? null)}</strong> · week completed {data.indicators.weeklySma200AsOf}</>}</p>
+        <p className="mt-2 text-xs text-slate-400">Simple average of 200 completed exchange-week adjusted closes, updated after the last session of each week. The pink line follows the selected chart range; the full stored history supplies its warmup. Distance uses adjusted close, while the header shows raw close. Descriptive trend context, not a trade signal.</p>
+      </div>
+      <section className="my-4 rounded-lg border border-slate-800 p-3" aria-labelledby="chart-user-rules-title">
+        <h3 id="chart-user-rules-title" className="text-sm font-semibold">Your buy / sell indicators</h3>
+        <div className="mt-3 grid gap-4 sm:grid-cols-2">
+          <div><p className="font-medium text-emerald-300">Buy · at or below 200-week MA</p><p className="mt-1 text-sm">Level {money(data.chartRules?.buyLevel ?? null)} · {data.chartRules?.buyMet == null ? "Unavailable — needs 200 complete weeks" : data.chartRules.buyMet ? "BUY condition met" : "Above buy level — wait"}</p></div>
+          <div><p className="font-medium text-rose-300">Sell · at or above Fib 2.618</p><p className="mt-1 text-sm">Level {money(data.chartRules?.sellLevel ?? null)} · {data.chartRules?.sellMet == null ? "Unavailable — no rising swing in this period" : data.chartRules.sellMet ? "SELL condition met" : "Below sell level — wait"}</p></div>
+        </div>
+        <details className="mt-3 text-xs text-slate-400"><summary className="cursor-pointer">Info: Your chart rules</summary>
+          <p className="mt-2">Automatic selected-period adjusted-close anchors: low {money(data.chartRules?.swingLow ?? null)} ({data.chartRules?.lowSession ?? "unavailable"}), then subsequent confirmed swing high {money(data.chartRules?.swingHigh ?? null)} ({data.chartRules?.highSession ?? "unavailable"}). Sell level = low + 2.618 × (high − low). The high requires three observed sessions on each side. Changing the chart period or a newly confirmed higher peak recalculates the anchors. The dashed line is the current reference level, not a past-known target or backtest.</p>
+          <p className="mt-2">User-defined, unvalidated conditions for snapshot {data.dataVersion}, session {data.asOf}, status {data.status}; {data.chartRules?.version ?? "unavailable"}. Uses adjusted closes, not raw header quotes. Stale snapshots are historical readings. These conditions do not override NO TRADE gates or produce orders, calibrated probabilities, or net-of-cost forecasts.</p>
+        </details>
+      </section>
+      {!!data.chart.length && <IndicatorCharts data={data.chart} />}
+      <div className="mt-4" aria-labelledby="ticker-indicators-title">
+        <h3 id="ticker-indicators-title" className="text-sm font-semibold">Liquidity, MACD & RSI</h3>
+        <div className="mt-2 overflow-x-auto"><table className="w-full text-left text-sm">
+          <thead className="text-xs text-slate-400"><tr>{["Indicator", "Latest value", "Definition"].map(label => <th key={label} className="px-3 py-2 font-medium">{label}</th>)}</tr></thead>
+          <tbody className="divide-y divide-slate-800">
+            <tr><th className="px-3 py-3 font-medium">Liquidity · 20-day dollar volume</th><td className="px-3 py-3 font-mono">{data.indicators?.liquidityDollarVolume20 == null ? "Unavailable" : fundMoney(data.indicators.liquidityDollarVolume20)}</td><td className="px-3 py-3 text-slate-400">Mean daily raw close × shares traded; ticker liquidity proxy.</td></tr>
+            <tr><th className="px-3 py-3 font-medium">MACD (12, 26, 9)</th><td className="px-3 py-3 font-mono">{data.indicators?.macd == null ? "Unavailable" : data.indicators.macd.toFixed(3)}<span className="block text-xs text-slate-400">Signal {data.indicators?.signal?.toFixed(3) ?? "Unavailable"} · histogram {data.indicators?.histogram?.toFixed(3) ?? "Unavailable"}</span></td><td className="px-3 py-3 text-slate-400">EMA12 − EMA26; signal = EMA9 of MACD.</td></tr>
+            <tr><th className="px-3 py-3 font-medium">RSI (14)</th><td className="px-3 py-3 font-mono">{data.indicators?.rsi?.toFixed(2) ?? "Unavailable"}</td><td className="px-3 py-3 text-slate-400">Wilder RSI, 0–100; conventional reference levels 30 / 70.</td></tr>
+          </tbody>
+        </table></div>
+        <p className="mt-2 break-all text-xs text-slate-500">Session {data.indicators?.asOf ?? "unavailable"} · {data.status} · data {data.dataVersion} · {data.indicators?.version ?? "indicator data unavailable"}. MACD and RSI use adjusted closes. Descriptive only; liquidity excludes spreads and market depth.</p>
+      </div>
       {data.decision && <div className="mt-5"><DecisionDetails row={data.decision} /></div>}
     </section>
     <section className="mt-8 border-t border-slate-800 pt-5" aria-labelledby="terminal-fundamentals-title">

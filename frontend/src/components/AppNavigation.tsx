@@ -9,7 +9,7 @@ export default function AppNavigation() {
   const pathname = usePathname();
   const params = useSearchParams();
   const router = useRouter();
-  const active = pathname === "/terminal" ? "terminal" : pathname.startsWith("/research") ? "research" : pathname === "/alerts" || pathname === "/lists" ? "lists" : "markets";
+  const active = pathname === "/legacy" ? "legacy" : pathname === "/terminal" ? "terminal" : pathname.startsWith("/research") ? "research" : pathname === "/alerts" || pathname === "/lists" ? "lists" : "markets";
   const view = homeView(params);
   const secondary = pathname === "/" && view !== "sp500";
 

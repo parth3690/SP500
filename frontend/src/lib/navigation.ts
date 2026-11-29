@@ -2,6 +2,7 @@ export const PRIMARY_VIEWS = [
   { id: "markets", label: "Markets", href: "/" },
   { id: "lists", label: "Custom Lists", href: "/lists" },
   { id: "research", label: "Stock Research", href: "/research" },
+  { id: "legacy", label: "Legacy", href: "/legacy" },
   { id: "terminal", label: "Research Terminal", href: "/terminal" },
 ] as const;
 

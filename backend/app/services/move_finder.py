@@ -19,18 +19,20 @@ def _f(v: Any, default: float = 0.0) -> float:
 def _fetch_fmp_biggest_gainers() -> list[dict[str, Any]]:
     key = os.getenv("FMP_API_KEY", "").strip()
     if not key:
-        return []
+        raise ValueError("Move finder requires FMP_API_KEY and biggest-gainers endpoint access.")
     base = os.getenv("FMP_API_BASE", "https://financialmodelingprep.com/stable").rstrip("/")
     url = f"{base}/biggest-gainers"
     try:
         r = httpx.get(url, params={"apikey": key}, timeout=15.0)
         r.raise_for_status()
         data = r.json()
+    except httpx.HTTPStatusError as exc:
+        raise ValueError(f"FMP biggest-gainers unavailable (HTTP {exc.response.status_code}); verify endpoint entitlement or retry later.") from None
     except Exception:
-        return []
+        raise ValueError("FMP biggest-gainers request failed; retry later. Previously loaded research is unchanged.") from None
     if isinstance(data, list):
         return [x for x in data if isinstance(x, dict)]
-    return []
+    raise ValueError("FMP biggest-gainers returned an unsupported response; verify endpoint entitlement.")
 
 
 def _fetch_fmp_quote(symbol: str) -> dict[str, Any] | None:

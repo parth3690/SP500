@@ -217,6 +217,8 @@ export type ResearchData = {
     volume: number[];
   };
   indicators: {
+    weeklySma200?: (number | null)[];
+    weeklySma200Basis?: string;
     sma50: (number | null)[];
     sma200: (number | null)[];
     rsi: (number | null)[];

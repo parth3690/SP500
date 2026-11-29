@@ -118,3 +118,7 @@ decisions were inferred from the prompt's unfilled placeholders.
   failures public-first/FMP-second repaired 36 and raised ready stocks from 452 to 488; the
   remaining 15 are documented source-corroborated history/QC limits. Safe dated candidate receipts
   explain successful retrieval without falsely implying that every series passed validation.
+
+## November 6, 2026 — Preserve older research in Legacy
+
+The user explicitly requested a top-level Legacy tab and preservation of SEC fund research and old features. Restore discoverability rather than duplicate services: link canonical scanners, dashboard scopes, research, lists/alerts, journals and evidence reports. Expose the extant backend-only Move Finder on demand; provider failures must not masquerade as no candidates. Recover the removed six-method guide with exact historical-rule explanations, while withholding unsupported posterior/IV/portfolio/composite conclusions. Prior Bayes and Markowitz implementations were RSI and beta proxies; the Itô/Black-Scholes guide always returned Review. Restoring those as true calibrated outputs would violate evidence requirements. SEC contact/access limits remain explicit; no made-up identity or live ledger changes. Existing uncommitted historical indicator charts are preserved.

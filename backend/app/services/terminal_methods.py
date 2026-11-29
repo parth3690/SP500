@@ -1,5 +1,5 @@
 """Versioned, user-visible method receipts for the independent Alpha terminal."""
-VERSION = "terminal-methods-v3"
+VERSION = "terminal-methods-v4"
 TECHNICAL = "https://www.fidelity.com/learning-center/trading-investing/technical-analysis/technical-indicator-guide/macd"
 NUMPY = "https://numpy.org/doc/stable/reference/generated/numpy.quantile.html"
 SEC = "https://www.sec.gov/rules-regulations/staff-guidance/division-investment-management-frequently-asked-questions/frequently-asked-questions-about-form-13f"
@@ -30,7 +30,7 @@ METHODS = {
     "ticker": method("Ticker evidence", "Daily price history, moving averages and the canonical setup assessment.",
         "Puts price basis, failed checks and source versions next to the research idea.",
         "Pinned raw close and adjusted OHLCV; shared indicators.py and evidence_decisions.py.",
-        "SMA(n) = mean of n adjusted closes. RSI uses Wilder EWM alpha=1/14. MACD = EMA12 - EMA26, signal = EMA9(MACD). Chart is adjusted; header close is unadjusted.",
+        "SMA(n) = mean of n adjusted closes. RSI uses Wilder EWM alpha=1/14. MACD = EMA12 - EMA26, signal = EMA9(MACD). 200-week MA averages 200 completed NYSE-week adjusted closes, available only at the actual last session of each week, including holiday weeks. Missing week-end closes invalidate the rolling window. Chart is adjusted; header close is unadjusted.",
         "Paper setup targets are risk multiples, not predicted prices. Live trade action remains NO TRADE.",
         ["Daily data is not an executable quote.", "Incomplete or stale data blocks current setup interpretation.", "Historical setup diagnostics are not calibrated out-of-sample forecasts."],
         ["Ticker and SPY in the stored snapshot."], [{"label": "MACD definitions", "url": TECHNICAL}]),

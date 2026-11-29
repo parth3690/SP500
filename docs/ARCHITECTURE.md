@@ -244,3 +244,7 @@ scope, benchmark, old price revisions, journal and risk/calibration gates are pr
 back to their original dataset and source captures. The evidence GET expands only safe receipt
 metadata for Data Health; raw response bodies and credentials are excluded. The CLI reads the
 same backend dotenv configuration as the API. Data Health supplies the action and learning Info.
+
+## Legacy preservation (November 6, 2026)
+
+`/legacy` is a top-level navigation/reference hub over existing canonical workflows; `lib/legacy.ts` contains descriptions and links, not quant logic. SEC filings remain in the funds API/service and immutable EvidenceStore reports. Legacy Move Finder calls the existing backend API only on explicit scan. Historical scanner pages, browser list/journal stores and Terminal/evidence flows remain separate and runnable. One page and one small manual component added; no dependencies, endpoints or ranking engines added. See [continuity audit](LEGACY_FEATURE_AUDIT.md).

@@ -65,6 +65,38 @@ test("manager selection and size filters do not reuse another fund's holdings", 
   await expect(page.getByTestId("reported-value")).toHaveText("$12B");
 });
 
+for (const result of ["stale data", "stale error"] as const) {
+  test(`older catalog ${result} cannot overwrite a refreshed filing directory`, async ({ page }) => {
+    const original = await (await page.request.get(`${api}/api/funds`)).json();
+    let release!: () => void;
+    const held = new Promise<void>(resolve => { release = resolve; });
+    let initial = true;
+    await page.route(`${api}/api/funds`, async route => {
+      if (!initial) return route.continue();
+      initial = false;
+      await held;
+      await route.fulfill(result === "stale data" ? { json: original } :
+        { status: 503, json: { detail: "Obsolete directory failure" } });
+    });
+    try {
+      await page.goto("/research/funds");
+      await expect(page.getByTestId("reported-value")).toHaveText("$12B");
+      await expect(page.getByText("26 shown · 1/26 filings loaded", { exact: true })).toBeVisible();
+      const finished = page.waitForEvent("requestfinished", request => request.url() === `${api}/api/funds`);
+      release();
+      await finished;
+      // Let the late fetch settle and React render before checking retained state.
+      await page.evaluate(() => new Promise<void>(resolve => requestAnimationFrame(() => requestAnimationFrame(() => resolve()))));
+      await page.getByLabel("$10B-$40B in loaded, reconciled filings", { exact: true }).check();
+      await expect(page.getByText("1 shown · 1/26 filings loaded", { exact: true })).toBeVisible();
+      await expect(page.getByRole("main").getByRole("alert")).toHaveCount(0);
+      await expect(page.getByTestId("reported-value")).toHaveText("$12B");
+    } finally {
+      release();
+    }
+  });
+}
+
 test("refresh failure leaves dated data with a visible failure, never a success state", async ({ page }) => {
   await page.goto("/research/funds");
   await expect(page.getByTestId("reported-value")).toHaveText("$12B");

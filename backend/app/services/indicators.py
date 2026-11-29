@@ -47,3 +47,51 @@ def compute_bollinger_series(
     upper = middle + num_std * std
     lower = middle - num_std * std
     return {"upper": upper, "middle": middle, "lower": lower}
+
+
+def compute_weekly_sma_series(close: pd.Series, sessions: pd.DatetimeIndex, period: int = 200) -> pd.Series:
+    """Completed exchange weeks only, available from their actual last session.
+
+    sessions must extend through the end of close's final week. Missing week-end
+    closes invalidate the window; do not substitute an earlier session's close.
+    """
+    if close.empty:
+        return pd.Series(index=close.index, dtype=float)
+    ends = pd.Series(sessions, index=sessions).groupby(sessions.to_period("W-FRI")).last()
+    ends = pd.DatetimeIndex(ends[ends <= close.index[-1]])
+    weekly = close.reindex(ends).where(lambda s: np.isfinite(s) & (s > 0))
+    average = weekly.rolling(period, min_periods=period).mean()
+    return average.reindex(close.index, method="ffill")
+
+
+def chart_strategy_levels(close: pd.Series, weekly_average: pd.Series, lookback: int) -> dict:
+    """User-defined current chart references, not historical signals or forecasts."""
+    result = {"version": "chart-user-rules-v1", "buyLevel": None, "buyMet": None,
+              "sellLevel": None, "sellMet": None, "swingLow": None, "swingHigh": None,
+              "lowSession": None, "highSession": None}
+    if close.empty:
+        return result
+    current = close.iloc[-1]
+    weekly = weekly_average.iloc[-1]
+    if np.isfinite(current) and current > 0 and np.isfinite(weekly) and weekly > 0:
+        result.update(buyLevel=float(weekly), buyMet=bool(current <= weekly))
+    window = close.tail(lookback)
+    valid = window.where(np.isfinite(window) & (window > 0)).dropna()
+    if len(valid) < 2:
+        return result
+    low_date = valid.idxmin()
+    # A confirmed peak needs three observed sessions on each side; the current
+    # upswing cannot keep moving the target upward before it can be reached.
+    peaks = window.where(window == window.rolling(7, center=True, min_periods=7).max()).dropna()
+    following = peaks.loc[peaks.index > low_date]
+    if following.empty:
+        return result
+    high_date = following.idxmax()
+    low, high = float(valid.loc[low_date]), float(following.loc[high_date])
+    if high <= low:
+        return result
+    target = low + 2.618 * (high - low)
+    result.update(swingLow=low, swingHigh=high, lowSession=low_date.date().isoformat(),
+                  highSession=high_date.date().isoformat(), sellLevel=target,
+                  sellMet=bool(current >= target) if np.isfinite(current) and current > 0 else None)
+    return result

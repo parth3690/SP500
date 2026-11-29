@@ -12,7 +12,7 @@ from .evidence_data import completed_session, load_bars, schedule
 from .evidence_decisions import DECISION_VERSION, current_decisions
 from .evidence_research import COSTS, model_health
 from .evidence_store import EvidenceStore, identity, utc_now
-from .indicators import compute_macd_series, compute_rsi_series, compute_sma_series
+from .indicators import compute_macd_series, compute_rsi_series, compute_sma_series, compute_weekly_sma_series, chart_strategy_levels
 from .terminal_methods import GLOSSARY, METHODS, VERSION
 from .terminal_rules import CATALOG, RULES, evaluate as evaluate_rule
 from .terminal_lab import calendar_views, pattern_matches, rule_feed
@@ -113,16 +113,42 @@ def ticker_detail(store: EvidenceStore, snapshot: dict, ticker: str, lookback: i
     if decision:
         decision = ledger_guard(decision, frozen_decision_ids(store))
     chart = []
+    chart_rules = chart_strategy_levels(pd.Series(dtype=float), pd.Series(dtype=float), lookback)
+    indicators = {"version": "ticker-indicators-v2", "weeklySma200": None, "weeklySma200DistancePct": None, "weeklySma200AsOf": None, "asOf": None, "rsi": None, "macd": None, "signal": None, "histogram": None, "liquidityDollarVolume20": None}
     if frame is not None and not frame.empty:
         close = frame["adj_close"]
         series = pd.DataFrame({"close": close, "sma50": compute_sma_series(close, 50),
                                "sma200": compute_sma_series(close, 200), "rsi": compute_rsi_series(close)})
+        # Include future sessions through week-end so a partial week cannot enter the average.
+        calendar = schedule(close.index[0].date().isoformat(),
+                            (close.index[-1] + pd.Timedelta(days=7)).date().isoformat()).index
+        series["weeklySma200"] = compute_weekly_sma_series(close, calendar)
+        chart_rules = chart_strategy_levels(close, series["weeklySma200"], lookback)
+        level = number(series["weeklySma200"].iloc[-1])
+        week_ends = pd.Series(calendar, index=calendar).groupby(calendar.to_period("W-FRI")).last()
+        completed_ends = week_ends[week_ends <= close.index[-1]]
+        indicators.update({"weeklySma200": level,
+                           "weeklySma200DistancePct": number((close.iloc[-1] / level - 1) * 100) if level else None,
+                           "weeklySma200AsOf": completed_ends.iloc[-1].date().isoformat() if level and len(completed_ends) else None})
+        macd = compute_macd_series(close)
+        valid_volume = frame["volume"].where(frame["volume"] > 0)
+        dollar_volume = frame["close"].where(frame["close"] > 0) * valid_volume
+        indicators.update({"asOf": frame.index[-1].date().isoformat(),
+                           "rsi": number(series["rsi"].iloc[-1]),
+                           "macd": number(macd["macdLine"].iloc[-1]) if len(close) >= 34 else None,
+                           "signal": number(macd["signalLine"].iloc[-1]) if len(close) >= 34 else None,
+                           "histogram": number(macd["histogram"].iloc[-1]) if len(close) >= 34 else None,
+                           "liquidityDollarVolume20": number(dollar_volume.rolling(20, min_periods=20).mean().iloc[-1])})
+        series["liquidityDollarVolume20"] = dollar_volume.rolling(20, min_periods=20).mean()
+        for column, source in (("macd", "macdLine"), ("signal", "signalLine"), ("histogram", "histogram")):
+            series[column] = macd[source].copy()
+            series.loc[series.index[:33], column] = float("nan")
         chart = [{"session": day.date().isoformat(), **{key: number(value) for key, value in row.items()}}
                  for day, row in series.tail(lookback).iterrows()]
     return {"ticker": ticker, "dataVersion": snapshot["id"], "asOf": quality.get("asOf") if quality else None,
             "status": "unavailable" if not chart else "stale" if snapshot["asOf"] != completed_session() else quality["status"],
             "price": number(frame["close"].iloc[-1]) if frame is not None and len(frame) else None,
-            "chart": chart, "decision": decision, "quality": quality, "fundamentals": fundamentals(store, ticker),
+            "chart": chart, "chartRules": chart_rules, "indicators": indicators, "decision": decision, "quality": quality, "fundamentals": fundamentals(store, ticker),
             "tradeAction": "NO TRADE", "probability": None,
             "options": {"status": "unavailable", "contracts": [], "probability": None,
                         "missing": METHODS["options"]["dependencies"], "realizedVolatilityPct": decision["volatilityPct"] if decision and decision["action"] != "DATA BLOCKED" else None}}

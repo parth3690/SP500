@@ -636,3 +636,7 @@ The current app is a single-user local service. Authentication and access contro
 - Frontend: Vercel, Netlify, or another Next.js host.
 
 For hosted deployments, set `ALLOWED_ORIGINS` on the backend to the frontend URL and set `NEXT_PUBLIC_API_BASE_URL` on the frontend to the backend URL.
+
+### Legacy research and SEC continuity
+
+The top-level **Legacy** tab (`/legacy`) links the earlier scanners, dashboards, manual market inputs, ticker options/LEAPS, lists, alerts and journals without replacing their stores or calculations. SEC Fund Filings is prominent there and remains at `/research/funds`: 26 managers, accession selection, original SEC/full-submission links, reconciliation, instrument filters, refresh and complete-submission import. Actual local SEC holdings access still requires a real contact email in `SEC_USER_AGENT`; do not infer holdings from a filing index. The recovered six-method screening guide records its unsupported historical labels rather than fabricate calibrated results. The existing FMP Move Finder now has an explicit manual UI entry and visible provider errors. See [Legacy feature audit](docs/LEGACY_FEATURE_AUDIT.md) for historical comparisons, endpoint continuity, dependencies and validation.

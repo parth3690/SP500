@@ -84,7 +84,7 @@ test("research search, secondary reports and browser navigation stay connected",
   await expect(navigation.getByRole("link", { name: "Stock Research", exact: true })).toHaveAttribute("aria-current", "page");
   await expect(navigation.getByRole("link", { name: "Model Health", exact: true })).toHaveCount(0);
   await expect(navigation.getByRole("link", { name: "Data Health", exact: true })).toHaveCount(0);
-  await expect(navigation.getByRole("link")).toHaveText(["Markets", "Custom Lists", "Stock Research", "Research Terminal"]);
+  await expect(navigation.getByRole("link")).toHaveText(["Markets", "Custom Lists", "Stock Research", "Legacy", "Research Terminal"]);
   await expect(page.getByRole("button", { name: "Analyze", exact: true })).toBeDisabled();
   await page.getByLabel("Ticker or company").fill("Synthetic AAPL");
   await expect(page.getByRole("link", { name: "Research AAPL: Synthetic AAPL", exact: true })).toBeVisible();

@@ -15,6 +15,7 @@ from .indicators import (
     compute_macd_series,
     compute_rsi_series,
     compute_sma_series,
+    compute_weekly_sma_series,
 )
 from .prices import fetch_fmp_price_history
 
@@ -104,7 +105,7 @@ def fetch_single_ticker_ohlcv(
         display_start = display_end - timedelta(days=days)
 
     fetch_end = display_end + timedelta(days=1)
-    fetch_start = display_start - timedelta(days=250)
+    fetch_start = display_start - timedelta(days=1600)
 
     df = pd.DataFrame()
     yahoo_error: Optional[Exception] = None
@@ -142,7 +143,7 @@ def fetch_single_ticker_ohlcv(
         if col not in df.columns:
             raise ValueError(f"Missing {col} column for {yahoo_ticker}")
 
-    result = df[required].dropna(subset=["Close"]).sort_index()
+    result = df[required + (["Adj Close"] if "Adj Close" in df.columns else [])].dropna(subset=["Close"]).sort_index()
 
     for col in required:
         if isinstance(result[col], pd.DataFrame):
@@ -934,7 +935,7 @@ def compute_research(
         raise ValueError(f"No price history for {yahoo_ticker} on or before {end_date.isoformat()}")
 
     if _history_quote_mismatch(df, live_quote):
-        fetch_start = start_date - timedelta(days=250)
+        fetch_start = start_date - timedelta(days=1600)
         fetch_end = end_date + timedelta(days=1)
         fallback_df = _trim_history_to_end(
             fetch_fmp_price_history(yahoo_ticker, fetch_start, fetch_end),
@@ -972,6 +973,17 @@ def compute_research(
     sma20 = compute_sma_series(close, 20)
     sma50 = compute_sma_series(close, 50)
     sma200 = compute_sma_series(close, 200)
+    from .evidence_data import schedule
+    calendar = schedule(close.index[0].date().isoformat(),
+                        (close.index[-1] + pd.Timedelta(days=7)).date().isoformat()).index
+    adjusted = df.get("Adj Close")
+    if adjusted is not None:
+        weekly_sma200 = compute_weekly_sma_series(adjusted, calendar) * close / adjusted.where(adjusted > 0)
+        weekly_basis = "Adjusted weekly closes, rescaled to the raw chart price basis"
+    else:
+        weekly_sma200 = compute_weekly_sma_series(close, calendar)
+        weekly_basis = "Raw weekly closes; adjusted close unavailable from this source"
+
     rsi = compute_rsi_series(close)
     macd = compute_macd_series(close)
     bollinger = compute_bollinger_series(close)
@@ -1103,6 +1115,8 @@ def compute_research(
         "indicators": {
             "sma50": _clean_series(d_sma50),
             "sma200": _clean_series(d_sma200),
+            "weeklySma200": _clean_series(weekly_sma200.loc[mask]),
+            "weeklySma200Basis": weekly_basis,
             "rsi": _clean_series(d_rsi),
             "macd": {
                 "macdLine": _clean_series(d_macd_line),

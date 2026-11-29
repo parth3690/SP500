@@ -1,16 +1,18 @@
 "use client";
-import { CartesianGrid, Line, LineChart, Bar, BarChart, ResponsiveContainer, Tooltip, XAxis, YAxis, Scatter, ScatterChart, ZAxis } from "recharts";
+import { CartesianGrid, ComposedChart, ReferenceLine, Legend, Line, LineChart, Bar, BarChart, ResponsiveContainer, Tooltip, XAxis, YAxis, Scatter, ScatterChart, ZAxis } from "recharts";
 import type { TerminalStudy, TerminalTicker } from "@/lib/terminal";
 
 const tooltip = { background: "#0f172a", border: "1px solid #334155", fontSize: 12 };
-export function PriceChart({ data }: { data: TerminalTicker["chart"] }) {
+export function PriceChart({ data, rules }: { data: TerminalTicker["chart"]; rules?: TerminalTicker["chartRules"] }) {
   return <div className="h-72 min-w-0" role="img" aria-label="Adjusted daily close and moving averages">
-    <ResponsiveContainer width="100%" height="100%"><LineChart data={data} margin={{ top: 12, right: 8, left: -15, bottom: 0 }}>
+    <ResponsiveContainer width="100%" height="100%"><LineChart syncId="ticker-history" data={data} margin={{ top: 12, right: 8, left: -15, bottom: 0 }}>
       <CartesianGrid stroke="#1e293b" vertical={false} /><XAxis dataKey="session" minTickGap={50} tick={{ fontSize: 11, fill: "#94a3b8" }} />
-      <YAxis domain={["auto", "auto"]} tick={{ fontSize: 11, fill: "#94a3b8" }} /><Tooltip contentStyle={tooltip} />
+      <YAxis domain={["auto", "auto"]} tick={{ fontSize: 11, fill: "#94a3b8" }} /><Tooltip contentStyle={tooltip} /><Legend wrapperStyle={{ fontSize: 11 }} />
       <Line name="Adjusted close" dataKey="close" stroke="#38bdf8" dot={false} isAnimationActive={false} />
       <Line name="SMA 50" dataKey="sma50" stroke="#34d399" dot={false} isAnimationActive={false} />
       <Line name="SMA 200" dataKey="sma200" stroke="#fbbf24" dot={false} isAnimationActive={false} />
+      {rules?.sellLevel != null && <ReferenceLine y={rules.sellLevel} stroke="#fb7185" strokeDasharray="5 5" ifOverflow="extendDomain" label={{value:"Sell · Fib 2.618", position:"insideTopRight", fill:"#fb7185", fontSize:11}} />}
+      <Line name="200-week MA" dataKey="weeklySma200" type="stepAfter" stroke="#f472b6" strokeWidth={2} dot={false} connectNulls={false} isAnimationActive={false} />
     </LineChart></ResponsiveContainer>
   </div>;
 }
@@ -49,4 +51,27 @@ export function OptionSurface({ data }: {data:{strike:number;dte:number;openInte
     <YAxis dataKey="dte" name="DTE at capture" type="number" tick={{fontSize:10,fill:"#94a3b8"}}/><ZAxis dataKey="openInterest" name="Open interest" range={[30,300]}/><Tooltip contentStyle={tooltip} cursor={{strokeDasharray:"3 3"}}/>
     <Scatter name="Calls" data={data.filter(r=>r.side==="call"&&r.openInterest!=null)} fill="#38bdf8" isAnimationActive={false}/><Scatter name="Puts" data={data.filter(r=>r.side==="put"&&r.openInterest!=null)} fill="#fbbf24" isAnimationActive={false}/>
   </ScatterChart></ResponsiveContainer></div>;
+}
+
+export function IndicatorCharts({ data }: { data: TerminalTicker["chart"] }) {
+  const panels = [
+    { title: "Liquidity · 20-day average dollar volume", key: "liquidityDollarVolume20", color: "#38bdf8", label: "20-day average dollar volume" },
+    { title: "MACD (12, 26, 9)", key: "macd", color: "#38bdf8", label: "MACD" },
+    { title: "RSI (14)", key: "rsi", color: "#a78bfa", label: "RSI" },
+  ];
+  const dollars = (value: number) => new Intl.NumberFormat("en-US", { style: "currency", currency: "USD", notation: "compact", maximumFractionDigits: 2 }).format(value);
+  return <div className="mt-5 space-y-5">{panels.map(panel => <section key={panel.key} className="min-w-0">
+    <h3 className="mb-2 text-sm font-medium">{panel.title}</h3>
+    {data.some(row => row[panel.key as keyof typeof row] != null) ? <div className="h-56 min-w-0" role="img" aria-label={`${panel.title} historical chart`}>
+      <ResponsiveContainer width="100%" height="100%"><ComposedChart syncId="ticker-history" data={data} margin={{ top: 12, right: 8, left: -5, bottom: 0 }}>
+        <CartesianGrid stroke="#1e293b" vertical={false} />
+        <XAxis dataKey="session" minTickGap={50} tick={{ fontSize: 11, fill: "#94a3b8" }} />
+        <YAxis domain={panel.key === "rsi" ? [0, 100] : ["auto", "auto"]} tickFormatter={panel.key === "liquidityDollarVolume20" ? dollars : undefined} tick={{ fontSize: 11, fill: "#94a3b8" }} />
+        <Tooltip contentStyle={tooltip} formatter={(value: number) => panel.key === "liquidityDollarVolume20" ? dollars(value) : value.toFixed(3)} /><Legend wrapperStyle={{ fontSize: 12 }} />
+        {panel.key === "rsi" && <><ReferenceLine y={30} stroke="#64748b" strokeDasharray="4 4" /><ReferenceLine y={70} stroke="#64748b" strokeDasharray="4 4" /></>}
+        {panel.key === "macd" && <><ReferenceLine y={0} stroke="#64748b" /><Bar name="Histogram" dataKey="histogram" fill="#475569" isAnimationActive={false} /><Line name="Signal" dataKey="signal" stroke="#fbbf24" dot={false} connectNulls={false} isAnimationActive={false} /></>}
+        <Line name={panel.label} dataKey={panel.key} stroke={panel.color} dot={false} connectNulls={false} isAnimationActive={false} />
+      </ComposedChart></ResponsiveContainer>
+    </div> : <p className="py-6 text-sm text-slate-400">Insufficient stored history for {panel.label}.</p>}
+  </section>)}</div>;
 }

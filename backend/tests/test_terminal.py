@@ -60,8 +60,42 @@ class TerminalTests(unittest.TestCase):
         payload = result.json()
         self.assertEqual(len(payload["chart"]), 126)
         self.assertAlmostEqual(payload["chart"][-1]["close"], payload["price"] * .8, places=5)
+        indicators = payload["indicators"]
+        raw = self.frames["AAPL"]["Close"].iloc[-20:]
+        self.assertAlmostEqual(indicators["liquidityDollarVolume20"], float(raw.mean() * 2e6), places=5)
+        close = self.frames["AAPL"]["Adj Close"]
+        macd = terminal.compute_macd_series(close)
+        # Each API component is rounded independently from its full-precision series.
+        for key, source in (("macd", "macdLine"), ("signal", "signalLine"), ("histogram", "histogram")):
+            self.assertEqual(indicators[key], round(float(macd[source].iloc[-1]), 6))
+        self.assertEqual(indicators["rsi"], payload["chart"][-1]["rsi"])
+        self.assertEqual(indicators["asOf"], payload["chart"][-1]["session"])
+        self.assertIsNotNone(indicators["weeklySma200"])
+        self.assertEqual(indicators["weeklySma200"], payload["chart"][-1]["weeklySma200"])
+        self.assertLessEqual(indicators["weeklySma200AsOf"], payload["chart"][-1]["session"])
+        for key in ("rsi", "macd", "signal", "histogram", "liquidityDollarVolume20"):
+            self.assertEqual(indicators[key], payload["chart"][-1][key])
+        shorter = terminal.ticker_detail(self.store, self.snapshot, "AAPL", 126)
+        longer = terminal.ticker_detail(self.store, self.snapshot, "AAPL", 252)
+        self.assertEqual(shorter["chart"], longer["chart"][-126:])
         self.assertEqual(payload["options"]["contracts"], [])
         self.assertEqual(payload["options"]["status"], "unavailable")
+
+    def test_ticker_macd_rounds_components_independently(self):
+        days = pd.bdate_range("2025-01-02", periods=80)
+        n = np.arange(len(days))
+        close = pd.Series(100 + n * .01 + np.sin(n), index=days)
+        frame = pd.DataFrame({"close": close * 1.25, "adj_close": close, "volume": 2e6})
+        with patch.object(terminal, "load_bars", return_value={"AAPL": frame}), \
+                patch.object(terminal, "current_decisions", return_value={"rows": []}):
+            result = self.client.get(f"/api/v1/terminal/ticker/AAPL?dataVersion={self.snapshot['id']}&lookback=126")
+        self.assertEqual(result.status_code, 200, result.text)
+        payload = result.json()
+        expected = {"macd": .104561, "signal": .089305, "histogram": .015255}
+        for key, value in expected.items():
+            self.assertEqual(payload["indicators"][key], value)
+            self.assertEqual(payload["chart"][-1][key], value)
+        self.assertNotEqual(expected["histogram"], round(expected["macd"] - expected["signal"], 6))
 
     def test_holdout_is_excluded_and_changes_cannot_change_study_results(self):
         original = self.run_study()

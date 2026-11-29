@@ -255,6 +255,10 @@ export default function ResearchPage() {
         },
       ];
 
+      traces.push({ type: "scatter", x: dates, y: d.indicators.weeklySma200 ?? [],
+        mode: "lines", name: "200-week MA", line: { color: "#f472b6", width: 2, shape: "hv" },
+        connectgaps: false, yaxis: "y" });
+
       // Optional EMA overlays
       if (showEma20 || showEma50 || showEma200) {
         const ema20 = showEma20 ? computeEma(close, 20) : null;
@@ -1039,7 +1043,7 @@ export default function ResearchPage() {
       <div className="mt-5 rounded-xl border border-slate-800 bg-slate-900/30 p-4">
         <div className="mb-2 flex flex-wrap items-center justify-between gap-3">
           <h2 className="text-sm font-semibold text-slate-200">
-            Price Chart · 50-DMA · 200-DMA · Bollinger Bands · Fibonacci
+            Price Chart · 50-DMA · 200-DMA · 200-week MA · Bollinger Bands · Fibonacci
           </h2>
           <div className="flex flex-wrap items-center gap-3 text-[11px] text-slate-400">
             <span className="uppercase tracking-wider text-slate-500">EMAs</span>
@@ -1072,6 +1076,7 @@ export default function ResearchPage() {
             </label>
           </div>
         </div>
+        <p className="mb-3 text-xs text-pink-300">200-week MA (pink): {data.indicators.weeklySma200?.at(-1) == null ? "Unavailable — requires 200 completed weekly closes" : `$${data.indicators.weeklySma200.at(-1)!.toFixed(2)}`} · {data.indicators.weeklySma200Basis ?? "Weekly history unavailable"}. Uses completed exchange weeks; historical context, not a trade signal.</p>
         <div ref={mainChartRef} className="w-full" style={{ minHeight: 520 }}>
           {!plotlyReady && <div className="flex h-[520px] items-center justify-center text-sm text-slate-500">Loading chart engine...</div>}
         </div>
@@ -1149,6 +1154,8 @@ export default function ResearchPage() {
           ))}
         </div>
       </div>
+
+      <div className="mt-8 text-sm text-slate-400">Looking for the former six-method guide? <Link href="/legacy#screening-guide" className="text-sky-300">Quantitative Stock Screening reference</Link></div>
 
       {/* Footer spacer */}
       <div className="h-12" />
