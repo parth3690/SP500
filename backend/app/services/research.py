@@ -673,12 +673,11 @@ def strategy_bollinger_squeeze(ind: dict[str, Any]) -> dict[str, Any]:
 def _compute_stochastic_vec(high: pd.Series, low: pd.Series, close: pd.Series, k_period: int = 14, d_period: int = 3) -> tuple[float, float]:
     """Vectorized Stochastic Oscillator %K and %D."""
     if len(close) < k_period:
-        return 50.0, 50.0
+        return float("nan"), float("nan")
     highest = high.rolling(window=k_period, min_periods=k_period).max()
     lowest = low.rolling(window=k_period, min_periods=k_period).min()
     denom = highest - lowest
     pct_k_series = ((close - lowest) / denom.replace(0, np.nan)) * 100.0
-    pct_k_series = pct_k_series.fillna(50.0)
     pct_d_series = pct_k_series.rolling(window=d_period).mean()
     return float(pct_k_series.iloc[-1]), float(pct_d_series.iloc[-1])
 
@@ -686,43 +685,62 @@ def _compute_stochastic_vec(high: pd.Series, low: pd.Series, close: pd.Series, k
 def strategy_stochastic(ind: dict[str, Any]) -> dict[str, Any]:
     """Stochastic Oscillator strategy — overbought/oversold with %K/%D crossovers."""
     pct_k, pct_d = _compute_stochastic_vec(ind["high"], ind["low"], ind["close"])
+    previous_k, previous_d = _compute_stochastic_vec(
+        ind["high"].iloc[:-1], ind["low"].iloc[:-1], ind["close"].iloc[:-1]
+    )
+    current_known = math.isfinite(pct_k) and math.isfinite(pct_d)
+    previous_known = math.isfinite(previous_k) and math.isfinite(previous_d)
+    crossover = "Unavailable"
+    if current_known and previous_known:
+        if previous_k <= previous_d and pct_k > pct_d:
+            crossover = "Bullish"
+        elif previous_k >= previous_d and pct_k < pct_d:
+            crossover = "Bearish"
+        else:
+            crossover = "None"
 
     signal, confidence = "NEUTRAL", 40.0
     reasoning = ""
 
-    if pct_k < 20 and pct_d < 20:
+    if not current_known:
+        confidence = 0.0
+        reasoning = (
+            "NEUTRAL - Stochastic readings are unavailable because recent price history "
+            "is incomplete or its high-low range is zero. No crossover can be confirmed."
+        )
+    elif pct_k < 20 and pct_d < 20:
         signal, confidence = "BUY", min(80.0, 55.0 + (20 - pct_k))
-        if pct_k > pct_d:
+        if crossover == "Bullish":
             reasoning = (
-                f"BUY — Stochastic %K ({pct_k:.1f}) and %D ({pct_d:.1f}) are both below 20 (oversold zone). "
-                f"%K has crossed above %D, which is a classic bullish crossover signal. This suggests selling "
-                f"pressure is exhausted and a reversal upward is likely."
+                f"BUY - Stochastic %K ({pct_k:.1f}) and %D ({pct_d:.1f}) are both below 20 (oversold zone). "
+                "%K has crossed above %D on the latest bar."
             )
         else:
+            cross_note = ("A prior %K/%D reading is unavailable; no crossover can be confirmed."
+                          if crossover == "Unavailable" else "No new bullish crossover on the latest bar.")
             reasoning = (
-                f"BUY — Both %K ({pct_k:.1f}) and %D ({pct_d:.1f}) are in extreme oversold territory (<20). "
-                f"While %K hasn't crossed above %D yet, the extreme reading suggests the stock is due for a "
-                f"relief bounce. Watch for %K to cross above %D for confirmation."
+                f"BUY - Both %K ({pct_k:.1f}) and %D ({pct_d:.1f}) are in oversold territory (<20). "
+                f"{cross_note}"
             )
     elif pct_k > 80 and pct_d > 80:
         signal, confidence = "SELL", min(80.0, 55.0 + (pct_k - 80))
-        if pct_k < pct_d:
+        if crossover == "Bearish":
             reasoning = (
-                f"SELL — Stochastic %K ({pct_k:.1f}) and %D ({pct_d:.1f}) are both above 80 (overbought zone). "
-                f"%K has crossed below %D, which is a classic bearish crossover signal. This suggests buying "
-                f"pressure is waning and a pullback is likely."
+                f"SELL - Stochastic %K ({pct_k:.1f}) and %D ({pct_d:.1f}) are both above 80 (overbought zone). "
+                "%K has crossed below %D on the latest bar."
             )
         else:
+            cross_note = ("A prior %K/%D reading is unavailable; no crossover can be confirmed."
+                          if crossover == "Unavailable" else "No new bearish crossover on the latest bar.")
             reasoning = (
-                f"SELL — Both %K ({pct_k:.1f}) and %D ({pct_d:.1f}) are in extreme overbought territory (>80). "
-                f"The stock has rallied significantly. Watch for %K to cross below %D for a confirmed sell signal."
+                f"SELL - Both %K ({pct_k:.1f}) and %D ({pct_d:.1f}) are in overbought territory (>80). "
+                f"{cross_note}"
             )
     else:
-        zone = "upper" if pct_k > 50 else "lower"
-        cross = "above" if pct_k > pct_d else "below"
+        position = "above" if pct_k > pct_d else ("below" if pct_k < pct_d else "equal to")
         reasoning = (
-            f"NEUTRAL — %K is {pct_k:.1f} and %D is {pct_d:.1f}, both in the {zone} half of the range. "
-            f"%K is {cross} %D. Neither overbought (>80) nor oversold (<20). No actionable signal at this time."
+            f"NEUTRAL - %K is {pct_k:.1f} and %D is {pct_d:.1f}. %K is {position} %D. "
+            "The readings are not both oversold (<20) or both overbought (>80)."
         )
 
     return {
@@ -731,10 +749,10 @@ def strategy_stochastic(ind: dict[str, Any]) -> dict[str, Any]:
         "signal": signal, "confidence": round(confidence, 1),
         "reasoning": reasoning,
         "metrics": {
-            "%K (14)": f"{pct_k:.1f}",
-            "%D (3)": f"{pct_d:.1f}",
-            "Zone": "Overbought" if pct_k > 80 else ("Oversold" if pct_k < 20 else "Neutral"),
-            "Crossover": "Bullish" if pct_k > pct_d else "Bearish",
+            "%K (14)": f"{pct_k:.1f}" if math.isfinite(pct_k) else "Unavailable",
+            "%D (3)": f"{pct_d:.1f}" if math.isfinite(pct_d) else "Unavailable",
+            "Zone": ("Overbought" if pct_k > 80 else ("Oversold" if pct_k < 20 else "Neutral")) if current_known else "Unavailable",
+            "Crossover": crossover,
         },
     }
 

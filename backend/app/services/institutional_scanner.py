@@ -26,7 +26,7 @@ from .alpha import (
 )
 
 
-INSTITUTIONAL_SCANNER_VERSION = "inst-scan-v2"
+INSTITUTIONAL_SCANNER_VERSION = "inst-scan-v3"
 
 # Trade gate thresholds: only emit TAKE when these are exceeded
 MIN_CONFIDENCE_FOR_TAKE = 75.0
@@ -228,19 +228,19 @@ def _run_simulation_validation(
     # These are NOT independent toy normals; they stress the actual backtest distribution
     scenarios = {
         "bull": {
-            "drift_adjustment": 1.5,  # Mild tailwind: 1.5x the measured returns
+            "drift_shift": 0.5,       # Tailwind: add half the edge's magnitude
             "vol_multiplier": 0.9,     # Lower volatility
         },
         "base": {
-            "drift_adjustment": 1.0,   # No adjustment: measured returns as-is
+            "drift_shift": 0.0,       # No adjustment: measured returns as-is
             "vol_multiplier": 1.0,     # Normal volatility
         },
         "bear": {
-            "drift_adjustment": -0.5,  # Market headwind: cuts returns, can go negative
+            "drift_shift": -1.5,      # Headwind: subtract 1.5x the edge's magnitude
             "vol_multiplier": 1.3,     # Higher volatility
         },
         "high_vol": {
-            "drift_adjustment": 0.5,   # Moderate drag: edge degrades under chaos
+            "drift_shift": -0.5,      # Moderate drag: subtract half the magnitude
             "vol_multiplier": 2.0,     # Volatility shock
         },
     }
@@ -251,8 +251,8 @@ def _run_simulation_validation(
     results: dict[str, dict[str, Any]] = {}
 
     for scenario_name, adjustments in scenarios.items():
-        # Stress the measured edge
-        stressed_mean = alpha_vs_bench * adjustments["drift_adjustment"]
+        # Headwinds subtract magnitude so an already losing edge cannot improve.
+        stressed_mean = alpha_vs_bench + abs(alpha_vs_bench) * adjustments["drift_shift"]
         stressed_std = alpha_std * adjustments["vol_multiplier"]
         
         # Simulate returns under this scenario

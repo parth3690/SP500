@@ -767,7 +767,7 @@ async def research(
     if (end_date - start_date).days < 30:
         raise HTTPException(status_code=400, detail="date range must be at least 30 days")
 
-    cache_key = f"research-weekly-v1_{ticker_upper}_{start_date.isoformat()}_{end_date.isoformat()}"
+    cache_key = f"research-weekly-v2_{ticker_upper}_{start_date.isoformat()}_{end_date.isoformat()}"
 
     include_live_quote = end_date == date.today()
     cached = None if refresh else cache_get(RESEARCH_CACHE, cache_key)

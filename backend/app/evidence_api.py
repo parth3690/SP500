@@ -12,7 +12,8 @@ from fastapi import APIRouter, BackgroundTasks, HTTPException, Query
 from fastapi.responses import PlainTextResponse
 from pydantic import BaseModel, Field, field_validator
 
-from .services.evidence_data import completed_session, ingest
+from .services.evidence_data import completed_session, ingest, load_bars
+from .services.options_play import evaluate_options_play, unavailable_options_play
 from .services.evidence_decisions import DECISION_VERSION, capture_setups, current_decisions, decision_key, evaluate_decisions
 from .services.evidence_research import (
     COSTS, capture_forecasts, model_health, score_forward, snapshot_observations, validate_baselines,
@@ -321,3 +322,20 @@ def ticker_evidence(ticker: str) -> dict:
             "stale": stale, "probability": None, "calibration": None,
             "reasons": [reason, *decisions["liveBlockers"]],
             "options": {"action": "NO TRADE", "contracts": [], "missing": ["Chain quotes", "Greeks", "Liquidity", "Forecast distribution"]}}
+
+
+@router.get("/options-play/{ticker}")
+def options_play(ticker: str) -> dict:
+    """Five option horizons for one stored ticker, each with an 80 accuracy gate."""
+    ticker = ticker.upper().replace(".", "-")
+    if not re.fullmatch(r"[A-Z][A-Z0-9-]{0,9}", ticker):
+        raise HTTPException(400, "Use a US ticker such as AAPL")
+    store = EvidenceStore()
+    snapshot = latest_snapshot(store)
+    frame = load_bars(store, snapshot["id"], ticker).get(ticker) if snapshot else None
+    if frame is None or frame.empty:
+        return unavailable_options_play(
+            ticker,
+            "No stored daily bars for this ticker. Load its universe in Data Health before scoring option horizons.",
+        )
+    return evaluate_options_play(frame, ticker)

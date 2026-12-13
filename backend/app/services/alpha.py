@@ -38,7 +38,9 @@ ALPHA_SIGNAL_IDS = [
     "revision_proxy",
 ]
 
-ALPHA_CACHE_VERSION = "alpha-inst-v2"
+ALPHA_CACHE_VERSION = "alpha-inst-v5"
+ALPHA_MOMENTUM_SESSIONS = 20
+ALPHA_VOLATILITY_SESSIONS = 20
 INSTITUTIONAL_OWNERSHIP_MIN = 20.0
 INSTITUTIONAL_TRANSACTION_MIN = 10.0
 
@@ -278,11 +280,11 @@ def _backtest_alpha_signal(
         p = float(stock.iloc[idx])
         sma50 = stock.iloc[: idx + 1].rolling(50).mean().iloc[-1]
         sma200 = stock.iloc[: idx + 1].rolling(200).mean().iloc[-1]
-        m20 = _pct(stock, 21, idx) or 0.0
+        m20 = _pct(stock, ALPHA_MOMENTUM_SESSIONS, idx) or 0.0
         m63 = _pct(stock, 63, idx) or 0.0
-        spy20 = _pct(market, 21, idx) or 0.0
-        sec20 = _pct(sec, 21, idx) or 0.0
-        vol = _annualized_vol(stock_ret.iloc[max(0, idx - 21): idx + 1])
+        spy20 = _pct(market, ALPHA_MOMENTUM_SESSIONS, idx) or 0.0
+        sec20 = _pct(sec, ALPHA_MOMENTUM_SESSIONS, idx) or 0.0
+        vol = _annualized_vol(stock_ret.iloc[max(0, idx - ALPHA_VOLATILITY_SESSIONS + 1): idx + 1])
         beta = _beta(stock_ret.iloc[max(0, idx - 63): idx + 1], spy_ret.iloc[max(0, idx - 63): idx + 1])
         dd_series = stock.iloc[max(0, idx - 63): idx + 1]
         dd = _max_drawdown(dd_series, len(dd_series))
@@ -311,7 +313,7 @@ def _backtest_alpha_signal(
             "momentum": float(scores["momentumScore"]),
             "relative_strength": float(scores["relativeStrengthScore"]),
             "trend": float(scores["trendScore"]),
-            "risk_adjusted": float(scores["riskScore"]),
+            "risk_adjusted": float(scores["riskAdjustedScore"]),
             "factor_exposure": float(scores["factorScore"]),
             "regime_fit": float(scores["regimeScore"]),
         }
@@ -622,9 +624,9 @@ def _candidate_signals(row: dict[str, Any]) -> list[dict[str, Any]]:
         {
             "id": "risk_adjusted",
             "label": "Risk adjusted",
-            "state": _signal_state(row["riskScore"]),
-            "contribution": round(row["riskScore"] - 50.0, 2),
-            "detail": f"Vol {row['volatility20d']:.1f}%, beta {row['betaVsSpy']:.2f}.",
+            "state": _signal_state(row["riskAdjustedScore"]),
+            "contribution": round(row["riskAdjustedScore"] - 50.0, 2),
+            "detail": f"Score {row['riskAdjustedScore']:.1f}; vol {row['volatility20d']:.1f}%, beta {row['betaVsSpy']:.2f}.",
         },
         {
             "id": "factor_exposure",
@@ -882,7 +884,7 @@ def compute_alpha_candidates(
     spy = close_prices["SPY"].dropna()
     regime = _market_regime(spy)
     effective_regime = regime["state"] if regime_override == "auto" else regime_override
-    spy_return20 = _pct(spy, 21) or 0.0
+    spy_return20 = _pct(spy, ALPHA_MOMENTUM_SESSIONS) or 0.0
 
     eligible_constituents = [c for c in constituents_list if not sector or c.sector == sector]
     rows: list[dict[str, Any]] = []
@@ -898,16 +900,18 @@ def compute_alpha_candidates(
             continue
         price = float(s.iloc[-1])
         price_date = s.index[-1]
-        momentum20 = _pct(s, 21) or 0.0
+        momentum20 = _pct(s, ALPHA_MOMENTUM_SESSIONS) or 0.0
         momentum63 = _pct(s, 63) or 0.0
         sector_etf = SECTOR_ETFS.get(c.sector, "SPY")
         sector_series = close_prices[sector_etf].dropna() if sector_etf in close_prices.columns else spy
-        sector_return20 = _pct(sector_series, 21) or spy_return20
+        sector_return20 = _pct(sector_series, ALPHA_MOMENTUM_SESSIONS)
+        if sector_return20 is None:
+            sector_return20 = spy_return20
         rs_spy20 = momentum20 - spy_return20
         rs_sector20 = momentum20 - sector_return20
         stock_ret = s.pct_change()
         beta_vs_spy = _beta(stock_ret.iloc[-126:], spy.pct_change().iloc[-126:])
-        volatility20 = _annualized_vol(stock_ret.iloc[-21:])
+        volatility20 = _annualized_vol(stock_ret.iloc[-ALPHA_VOLATILITY_SESSIONS:])
         drawdown63 = _max_drawdown(s, 63)
         sma50 = _safe_float(s.rolling(50).mean().iloc[-1])
         sma200 = _safe_float(s.rolling(200).mean().iloc[-1])
