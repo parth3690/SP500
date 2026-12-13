@@ -91,6 +91,31 @@ class ExtendedTerminalTests(unittest.TestCase):
         self.assertEqual(result["ratios"][0]["value"],None)
         self.assertEqual(result,terminal_market.overview(self.store,self.snapshot,["AAPL","MSFT"],5))
 
+    def test_breadth_api_accepts_each_supported_query_span(self):
+        params = {"dataVersion": self.snapshot["id"], "tickers": "AAPL,MSFT"}
+        for span in (5, 10, 20, 63):
+            with self.subTest(span=span):
+                response = self.client.get("/api/v1/terminal/market", params={**params, "span": str(span)})
+                self.assertEqual(response.status_code, 200, response.text)
+                result = response.json()
+                self.assertEqual(result["params"]["span"], span)
+                self.assertEqual(len(result["history"]), span + 1)
+                self.assertEqual(result, terminal_market.overview(self.store, self.snapshot, ["AAPL", "MSFT"], span))
+                self.assertEqual(result["tradeAction"], "NO TRADE")
+                self.assertIsNone(result["probability"])
+        default = self.client.get("/api/v1/terminal/market", params=params)
+        self.assertEqual(default.status_code, 200, default.text)
+        self.assertEqual(default.json()["params"]["span"], 20)
+        self.assertEqual(self.store.count("forecast"), 0)
+
+    def test_breadth_api_rejects_unsupported_query_spans_before_computing(self):
+        with patch.object(terminal_market, "overview", side_effect=AssertionError("Invalid span reached computation")):
+            for span in ("0", "-1", "6", "21", "64", "20.5", "invalid", ""):
+                with self.subTest(span=span):
+                    response = self.client.get("/api/v1/terminal/market", params={"dataVersion": self.snapshot["id"], "span": span})
+                    self.assertEqual(response.status_code, 422, response.text)
+        self.assertEqual(self.store.count("terminal_market"), 0)
+
     def test_options_book_screen_archive_and_unknown_clocks(self):
         with patch.object(terminal_options,"fetch_chain",side_effect=lambda t:option_fixture(t)):
             first=terminal_options.refresh(self.store,"AAPL")

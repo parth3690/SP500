@@ -140,7 +140,9 @@ def get_study(study_id: str):
 
 
 @router.get("/market")
-def market(dataVersion: str = Query(..., pattern=r"^[a-f0-9]{24}$"), tickers: Optional[str] = Query(None, max_length=1200), span: Literal[5, 10, 20, 63] = 20):
+def market(dataVersion: str = Query(..., pattern=r"^[a-f0-9]{24}$"), tickers: Optional[str] = Query(None, max_length=1200), span: int = Query(20)):
+    if span not in (5, 10, 20, 63):
+        raise HTTPException(422, "Invalid span; use 5, 10, 20 or 63 sessions")
     store = EvidenceStore()
     try:
         return terminal_market.overview(store, snapshot_for(store, dataVersion), symbols(tickers) if tickers is not None else None, span)
